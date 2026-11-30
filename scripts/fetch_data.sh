@@ -18,6 +18,9 @@ if ! command -v git-lfs &>/dev/null; then
   git lfs install
 fi
 
+# StrictHostKeyChecking=accept-new auto-accepts GitHub's SSH key on first connect
+# (Render rebuilds from scratch each deploy, so this is safe)
+export GIT_SSH_COMMAND="ssh -o StrictHostKeyChecking=accept-new"
 echo "Cloning data from: $DATA_REPO"
 git clone "$DATA_REPO" "$dest"
 
