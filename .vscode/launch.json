@@ -30,8 +30,10 @@
       "type": "debugpy",
       "request": "launch",
       "module": "podcast_skill",
-      "args": ["transcribe", "--limit", "1"],
-      // "--limit", "2"],
+      "args": ["transcribe",
+      "--providers", "ivrit",
+      "--episode", "4",
+      "--limit", "1"],
       "cwd": "${workspaceFolder}",
       "env": { "PYTHONPATH": "${workspaceFolder}/src" },
       "python": "${workspaceFolder}/.venv/bin/python",
@@ -46,6 +48,45 @@
       "args": ["transcribe", "--limit", "${input:transcribeLimit}", "--retry-unavailable"],
       "cwd": "${workspaceFolder}",
       "env": { "PYTHONPATH": "${workspaceFolder}/src" },
+      "python": "${workspaceFolder}/.venv/bin/python",
+      "console": "integratedTerminal",
+      "justMyCode": true
+    },
+    {
+      "name": "Step 3: index (episode 1; key from .env)",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "podcast_skill",
+      "args": ["index" ],
+      "cwd": "${workspaceFolder}",
+      "env": { "PYTHONPATH": "${workspaceFolder}/src" },
+      "envFile": "${workspaceFolder}/.env",
+      "python": "${workspaceFolder}/.venv/bin/python",
+      "console": "integratedTerminal",
+      "justMyCode": true
+    },
+    {
+      "name": "Step 3: index with text-embedding-3-small (test)",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "podcast_skill",
+      "args": ["index", "--model", "text-embedding-3-small"],
+      "cwd": "${workspaceFolder}",
+      "env": { "PYTHONPATH": "${workspaceFolder}/src" },
+      "envFile": "${workspaceFolder}/.env",
+      "python": "${workspaceFolder}/.venv/bin/python",
+      "console": "integratedTerminal",
+      "justMyCode": true
+    },
+    {
+      "name": "Step 3: search",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "podcast_skill",
+      "args": ["search", "${input:searchQuery}"],
+      "cwd": "${workspaceFolder}",
+      "env": { "PYTHONPATH": "${workspaceFolder}/src" },
+      "envFile": "${workspaceFolder}/.env",
       "python": "${workspaceFolder}/.venv/bin/python",
       "console": "integratedTerminal",
       "justMyCode": true
@@ -67,6 +108,11 @@
       "id": "showQuery",
       "type": "promptString",
       "description": "Podcast name or Spotify show link"
+    },
+    {
+      "id": "searchQuery",
+      "type": "promptString",
+      "description": "What to search for in the transcripts"
     },
     {
       "id": "transcribeLimit",
