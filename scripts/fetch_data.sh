@@ -5,12 +5,16 @@ set -euo pipefail
 DATA_REPO="${PODCAST_DATA_URL:-git@github.com:sharkybe/podcast_agent_data.git}"
 dest="${PODCAST_DATA_DIR:-data}"
 
-# Install git-lfs if not present (Render's Python image doesn't include it)
+# Install git-lfs if not present (Render's Python image doesn't include it).
+# We install to ~/.local/bin since /usr/local/bin requires root.
 if ! command -v git-lfs &>/dev/null; then
   echo "Installing git-lfs for Render build..."
-  curl -sL https://github.com/git-lfs/git-lfs/releases/download/v3.8.1/git-lfs-linux-amd64-v3.8.1.tar.gz | tar xz
-  cp git-lfs-*/git-lfs /usr/local/bin/ 2>/dev/null || sudo cp git-lfs-*/git-lfs /usr/local/bin/
-  rm -rf git-lfs-*
+  curl -sL https://github.com/git-lfs/git-lfs/releases/download/v3.8.1/git-lfs-linux-amd64-v3.8.1.tar.gz -o /tmp/git-lfs.tar.gz
+  tar xzf /tmp/git-lfs.tar.gz -C /tmp
+  mkdir -p ~/.local/bin
+  cp /tmp/git-lfs-*/git-lfs ~/.local/bin/
+  export PATH="$HOME/.local/bin:$PATH"
+  rm -rf /tmp/git-lfs-*
   git lfs install
 fi
 
