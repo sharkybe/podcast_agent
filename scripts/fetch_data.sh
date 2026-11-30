@@ -2,7 +2,13 @@
 # Render build step: clone the data repo (with Git LFS for large DB files).
 set -euo pipefail
 
-DATA_REPO="${PODCAST_DATA_URL:-git@github.com:sharkybe/podcast_agent_data.git}"
+# Use HTTPS with a GitHub token (Render doesn't have SSH keys)
+GITHUB_TOKEN="${GITHUB_TOKEN:-}"
+if [ -n "$GITHUB_TOKEN" ]; then
+  DATA_REPO="https://x-access-token:${GITHUB_TOKEN}@github.com/sharkybe/podcast_agent_data.git"
+else
+  DATA_REPO="git@github.com:sharkybe/podcast_agent_data.git"
+fi
 dest="${PODCAST_DATA_DIR:-data}"
 
 # Install git-lfs if not present (Render's Python image doesn't include it).
