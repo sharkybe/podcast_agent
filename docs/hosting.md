@@ -83,7 +83,7 @@ Render's free Postgres expires after 30 days. Create a new one, point `DATABASE_
 redeploy: the app creates its tables on startup. Counters only matter for the current day, so
 nothing important is lost.
 
-To update the data, push to this repo (update `data/<show>/`), then **Manual Deploy > Clear build cache & deploy**.
+To update the data, push commits to [podcast_agent_data](https://github.com/shahybe/podcast_agent_data), then **Manual Deploy > Clear build cache & deploy** on Render.
 
 ## Run locally
 

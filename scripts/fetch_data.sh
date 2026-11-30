@@ -1,10 +1,26 @@
 #!/usr/bin/env bash
-# Render build step: data is already in this repo under data/, nothing to fetch.
+# Render build step: clone the data repo (with Git LFS for large DB files).
 set -euo pipefail
 
+DATA_REPO="${PODCAST_DATA_URL:-git@github.com:sharkybe/podcast_agent_data.git}"
 dest="${PODCAST_DATA_DIR:-data}"
 
-test -d "$dest" || { echo "ERROR: $dest folder not found (data must be in this repo)" >&2; exit 1; }
+# Install git-lfs if not present (Render's Python image doesn't include it)
+if ! command -v git-lfs &>/dev/null; then
+  echo "Installing git-lfs for Render build..."
+  curl -sL https://github.com/git-lfs/git-lfs/releases/download/v3.8.1/git-lfs-linux-amd64-v3.8.1.tar.gz | tar xz
+  cp git-lfs-*/git-lfs /usr/local/bin/ 2>/dev/null || sudo cp git-lfs-*/git-lfs /usr/local/bin/
+  rm -rf git-lfs-*
+  git lfs install
+fi
+
+echo "Cloning data from: $DATA_REPO"
+git clone "$DATA_REPO" "$dest"
+
+# LFS files are stored as pointers; this fetches the actual large objects
+cd "$dest" && git lfs pull
+
+test -d "$dest" || { echo "ERROR: $dest folder not found after clone" >&2; exit 1; }
 test -f "$dest/אמא-אבא-עינת-נתן-ויובל-נתן/episodes.csv" || { echo "ERROR: episodes.csv missing in $dest" >&2; exit 1; }
 ls "$dest"/אמא-אבא-עינת-נתן-ויובל-נתן/index/*.db >/dev/null 2>&1 || { echo "ERROR: no index/*.db in $dest" >&2; exit 1; }
 echo "Data ready in $dest: $(ls "$dest"/אמא-אבא-עינת-נתן-ויובל-נתן/index/*.db | xargs -n1 basename | tr '\n' ' ')"

@@ -8,6 +8,7 @@ services:
     plan: free
     region: frankfurt
     buildCommand: pip install -r requirements-server.txt && scripts/fetch_data.sh
+    # fetch_data.sh clones podcast_agent_data.git into data/
     startCommand: uvicorn --factory podcast_skill.server.app:create_app --host 0.0.0.0 --port $PORT
     healthCheckPath: /health
     autoDeploy: true
