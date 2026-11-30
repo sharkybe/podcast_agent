@@ -2,25 +2,248 @@
 
 Turn a podcast into something you can ask questions about.
 
-1. **discover** - podcast name or Spotify link -> episode list from the RSS feed (`artifacts/<show>/episodes.csv`)
-2. **transcribe** - transcripts from Spotify; episodes without one fall back to local Hebrew transcription with an ivrit.ai Whisper model (optional, `requirements-ivrit.txt`), otherwise they are marked `unavailable`
-3. **index** - OpenAI embeddings of the transcripts in a per-show SQLite file; `search` finds the matching passages, grouped by episode
-4. **answer** - done: Claude is the agent. Following [SKILL.md](SKILL.md) (step 4), it runs several searches, reads the passages and answers questions such as "which episode talks about parenthood?" with episode and timestamp citations
-   - **ask** - free answers without Claude: Gemini (free tier) writes 3 Hebrew search queries, they are embedded with your OpenAI key and searched, and Gemini answers in its own words with episode and timestamp references (no transcript text is shown). Needs `GEMINI_API_KEY` in `.env`; settings in `config.yaml` under `ask`. The Claude path in SKILL.md is unchanged
-5. **report** - runs a list of questions and writes the best passages for each to an HTML page (`artifacts/<show>/reports/`), to judge search quality by eye; can include written answers
+## Overview
 
-Usage and agent instructions: see [SKILL.md](SKILL.md).
+A four-step pipeline that builds a searchable knowledge base from podcast transcripts:
 
-```
+| Step | Command | What it does |
+|---|---|---|
+| 1. **discover** | `podcast_skill discover "<name or link>"` | Finds the show, lists episodes from RSS, links to Spotify |
+| 2. **transcribe** | `podcast_skill transcribe` | Downloads transcripts (Spotify + local Whisper fallback) |
+| 3. **index** | `podcast_skill index` | Splits transcripts into chunks, embeds them, stores in SQLite |
+| 4. **search** | `podcast_skill search "<question>"` | Semantic search over indexed transcripts, grouped by episode |
+
+Outputs live under `artifacts/<show-slug>/`. All settings in one `config.yaml` (one section per step).
+
+## Quick start
+
+```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt -r requirements-dev.txt
 .venv/bin/playwright install chromium     # only needed if Chrome is not installed
 export PYTHONPATH=src
-.venv/bin/python -m podcast_skill discover "show name"
+
+# Step 1: find the show and list episodes
+.venv/bin/python -m podcast_skill discover "show name"   # then re-run with --pick N
+
+# Step 2: download transcripts (Spotify + optional local Whisper)
 .venv/bin/python -m podcast_skill transcribe --limit 2
+
+# Step 3: embed transcripts (needs OpenAI key in .env)
 # put OPEN_AI_API_KEY=sk-... in .env (gitignored)
 .venv/bin/python -m podcast_skill index
+
+# Step 4: search (or use the agent — see below)
 .venv/bin/python -m podcast_skill search "in which episodes do they talk about food?"
-.venv/bin/python -m podcast_skill ask "באילו פרקים מדברים על אוכל?" --follow-up "ומה אומרים שם על ילדים?" --html   # needs GEMINI_API_KEY in .env
-.venv/bin/python -m podcast_skill report --file questions.txt   # HTML page in artifacts/<show>/reports/
+.venv/bin/python -m podcast_skill status                  # check coverage
+
+# Tests (offline, 72 tests)
 .venv/bin/python -m pytest
 ```
+
+## How search works
+
+Search is **semantic (vector) similarity**, not keyword matching. Here's the full pipeline:
+
+### 1. Chunking
+Each transcript is split into ~400-token chunks (configurable via `index.chunk_tokens`):
+- Chunks are built from **whole speaker turns**, so they never start or end mid-sentence.
+- Each chunk tracks its position in the episode (`t_start`, `t_end` in seconds).
+- Timestamps are **stripped from the chunk text** (they add noise to embeddings) but kept as metadata for citation.
+- An 80-token overlap (configurable via `index.overlap_tokens`) repeats the tail of each chunk at the start of the next, preventing boundary cuts.
+
+### 2. Embedding
+Each chunk text is passed through an embedding model (default: `text-embedding-3-large`, 3072 dimensions). The result is an L2-normalized float32 vector — so a **dot product equals cosine similarity**.
+
+Embedders follow a simple `Embedder` protocol (`embed(texts) -> np.ndarray`). Currently only OpenAI is implemented; adding another provider (e.g. Gemini, Cohere) means implementing that one class in `src/podcast_skill/embeddings.py`.
+
+### 3. Storage
+Embeddings are stored in **SQLite** — one file per show and model (`artifacts/<show>/index/<model>.db`):
+
+```sql
+CREATE TABLE chunks (
+    id INTEGER PRIMARY KEY,
+    episode_id INTEGER NOT NULL,
+    chunk_index INTEGER NOT NULL,
+    t_start INTEGER NOT NULL,   -- seconds: start of the chunk in the episode
+    t_end INTEGER NOT NULL,     -- seconds: end of the chunk
+    text TEXT NOT NULL,         -- chunk text (timestamps stripped)
+    embedding BLOB NOT NULL     -- raw float32 bytes
+);
+```
+
+This is **not a vector database** — it's SQLite with raw binary blobs. The entire index (all vectors) is loaded into a single NumPy matrix at search time, and similarity is computed with exact brute-force dot product. For tens of thousands of chunks this takes milliseconds, so no FAISS or Pinecone is needed.
+
+### 4. Search query
+1. The user's question is embedded with the same model.
+2. Dot product is computed between the query vector and every chunk vector in the matrix.
+3. The top-k chunks (default 30, configurable via `index.top_chunks` or `-k`) are retrieved.
+4. Results are **grouped by episode**: episodes ranked by their best chunk score, each with its matching passages in timestamp order.
+
+Scores are cosine similarity (typically 0.4–0.5 for relevant passages). They are **not calibrated percentages** — a high score can still be off-topic, and vector search always returns something even when the topic was never discussed. Relevance must be judged by reading the text.
+
+### Indexing is incremental
+- Each episode has a content hash (transcript + chunk settings). Only changed episodes are re-embedded.
+- Episodes that are no longer `done` (transcript removed) are automatically purged from the index.
+- One transaction per episode: an interrupted run resumes at the next episode.
+
+## Answering questions: two options
+
+Once transcripts are indexed, you can answer questions about the podcast in two ways:
+
+### Option A — Using Claude (the agent)
+
+**No extra code needed.** Claude Code itself is the answering engine, following instructions in [`SKILL.md`](SKILL.md).
+
+**How it works:**
+1. Claude runs `status` to check coverage (how many episodes have transcripts).
+2. Claude runs multiple `search "<phrase>" --json -k 40` calls with different phrasings and synonyms (in the transcript's language, e.g. Hebrew).
+3. Claude reads the returned passages and judges relevance — dropping off-topic hits even if scores are high.
+4. Claude uses `passage EPISODE --from T` to widen context around promising hits (a question and answer often span neighbouring chunks).
+5. Claude synthesises a final answer, citing every claim as `#id title (date) [m:ss]`.
+
+**Pros:**
+- No additional API costs beyond the OpenAI embedding calls.
+- Claude can reason about relevance, handle ambiguity, and adapt search queries dynamically.
+- No prompt engineering or API integration required — just follow `SKILL.md`.
+
+**Cons:**
+- Requires Claude Code access (Pro/Max/Team subscription or Anthropic API key).
+- Not automatable as a standalone command — requires an interactive agent.
+
+**Usage:** Ask Claude a question about the podcast ("in which episodes do they talk about parenthood?") and it will follow the steps in `SKILL.md` automatically.
+
+### Option B — Using Gemini API (standalone LLM)
+
+A standalone `ask` command that calls an LLM API directly, built on top of the same search infrastructure. This would be a new CLI command that:
+
+1. Runs `search` internally (embedding the query, retrieving top-k passages).
+2. Passes the retrieved passages to an LLM API (Gemini, OpenAI Chat, etc.) with a system prompt.
+3. Returns the LLM's answer to the user.
+
+**How it would work (conceptual):**
+
+```bash
+# Example: a future `ask` command
+.venv/bin/python -m podcast_skill ask "what do they say about eating disorders?" \
+    --provider gemini \
+    --model gemini-2.0-flash \
+    --show my-show
+```
+
+**Implementation sketch:**
+
+```python
+# src/podcast_skill/ask.py (future)
+from podcast_skill.index import search_episodes
+
+def ask(config, paths, query, provider="gemini", model=None):
+    # 1. Search for relevant passages
+    hits = search_episodes(config, paths, query, top_chunks=30)
+    
+    # 2. Build a prompt from the passages
+    passages_text = format_passages(hits)
+    system_prompt = (
+        "You are answering questions about a podcast. "
+        "Answer only from the passages below, citing episode ID and timestamp."
+    )
+    
+    # 3. Call the LLM API (Gemini example)
+    from google import genai
+    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+    response = client.models.generate_content(
+        model=model or "gemini-2.0-flash",
+        contents=f"{system_prompt}\n\nPassages:\n{passages_text}\n\nQuestion: {query}"
+    )
+    
+    return response.text
+```
+
+**Pros:**
+- Fully automatable — no interactive agent needed.
+- Can be called from scripts, web apps, or other tools.
+- Gemini is cost-effective for this use case (generous free tier).
+
+**Cons:**
+- Requires implementing a new `ask` CLI command and LLM integration.
+- Less flexible than Claude: the agent can't dynamically adjust search queries mid-answer (unless you build that in).
+- You need a Gemini API key (`GEMINI_API_KEY` in `.env`).
+
+**Setup (when implemented):**
+```bash
+# In .env (gitignored)
+GEMINI_API_KEY=AIza...
+
+# Then:
+.venv/bin/python -m podcast_skill ask "your question" --provider gemini
+```
+
+### Comparison
+
+| | Option A (Claude) | Option B (Gemini API) |
+|---|---|---|
+| **Setup** | None — just follow SKILL.md | New `ask` command + API key |
+| **Cost** | OpenAI embedding only | Embedding + LLM API calls |
+| **Automation** | Interactive agent only | Standalone CLI command |
+| **Flexibility** | Claude adapts queries dynamically | Fixed pipeline (search → answer) |
+| **Best for** | Ad-hoc exploration, complex questions | Scripts, integrations, batch Q&A |
+
+## Commands reference
+
+| Command | Description |
+|---|---|
+| `discover "<name or link>"` | Find show, list episodes from RSS feed. Re-run with `--pick N`. |
+| `transcribe [--show SLUG]` | Download transcripts (Spotify + local Whisper fallback). |
+| `index [--show SLUG]` | Embed transcripts into SQLite index (incremental). |
+| `search "<query>" [--json]` | Semantic search, grouped by episode. `--json` for full text. |
+| `passage EPISODE --from T [--to T]` | Read a transcript stretch around a timestamp. |
+| `status [--show SLUG]` | Show coverage: how many episodes are done/unavailable/failed. |
+| `report [questions...]` | Run questions as searches, write an HTML report page. |
+
+## Configuration (`config.yaml`)
+
+One file, one section per step:
+
+- **`paths.artifacts_dir`**: Output directory (default: `artifacts/`).
+- **`discover.search_country`**: iTunes storefront country code.
+- **`transcribe.providers`**: Provider order (default: `[spotify, ivrit]`).
+- **`index.embedding_model`**: Embedding model (default: `text-embedding-3-large`).
+- **`index.chunk_tokens`**: Target chunk size (default: 400).
+- **`index.overlap_tokens`**: Overlap between chunks (default: 80).
+- **`index.top_chunks`**: Passages per search (default: 30).
+
+API keys go in `.env` (gitignored), never in `config.yaml`. The CLI loads `.env` automatically via `load_dotenv()`.
+
+## Adding a new embedding provider
+
+Add a class to `src/podcast_skill/embeddings.py` that implements the `Embedder` protocol:
+
+```python
+class GeminiEmbedder:
+    model: str = "text-embedding-004"
+    
+    def embed(self, texts: Sequence[str]) -> np.ndarray:
+        # Return L2-normalized float32 array of shape (len(texts), dim)
+        ...
+```
+
+Then update `build_embedder()` to select it by config. The index and search code use the embedder through its interface — no changes needed elsewhere.
+
+## Adding a new transcript provider
+
+Add a module to `src/podcast_skill/providers/` that implements the provider protocol. The CLI tries providers in order from `transcribe.providers`. See `providers/spotify.py` and `providers/ivrit.py` for examples.
+
+## Hosting (ask API + web page)
+
+Run the same answers as a live web page and REST API on Render's free plan. See [docs/hosting.md](docs/hosting.md).
+
+```
+.venv/bin/python -m podcast_skill serve            # open http://127.0.0.1:8000
+```
+
+Requires `OPEN_AI_API_KEY` and `GEMINI_API_KEY` in `.env`. Data (transcripts + index) lives under
+`data/<show>/` — push updates to this repo and redeploy on Render.
+
+## Agent instructions
+
+Full agent-facing instructions: [`SKILL.md`](SKILL.md).
+<EOF>
