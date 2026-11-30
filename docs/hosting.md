@@ -58,38 +58,32 @@ Set in `config.yaml` under `server:`. All reset at midnight Israel time.
 
 ## The data
 
-The index holds transcript text, so it must not go into this public repo. Put it in a **private**
-repo whose root is one show folder:
+The index holds transcript text. It lives in this repo under `data/<show>/`:
 
 ```
-episodes.csv
-show.json
-index/text-embedding-3-large-512d.db      # the compact copy (phase 2)
+data/אמא-אבא-עינת-נתן-ויובל-נתן/
+  episodes.csv
+  show.json
+  index/text-embedding-3-large-512d.db      # the compact copy (phase 2)
 ```
 
-The server picks the smallest `.db` in `index/` and embeds questions with the model and size
-stored in that file, so the 512-dimension copy just works. At Render build time
-`scripts/fetch_data.sh` clones that repo into `data/` with a read-only token and deletes its `.git`.
+The server picks the smallest `.db` in `data/<show>/index/` and embeds questions with the model and size
+stored in that file, so the 512-dimension copy just works.
 
 ## Deploy
 
-1. Create the private data repo (for example `sharkybe/podcast_agent_data`) and push the three
-   items above to it.
-2. Create a fine-grained GitHub token with read-only **Contents** access to that repo only.
-3. In Render: **New > Blueprint**, pick this repo. Render reads `render.yaml` and creates the web
+1. In Render: **New > Blueprint**, pick this repo. Render reads `render.yaml` and creates the web
    service and the free Postgres. It asks for:
    - `OPEN_AI_API_KEY`: your OpenAI key (question embeddings, about $0.04 per 1,000 questions)
    - `GEMINI_API_KEY`: the free AI Studio key
-   - `DATA_REPO`: `owner/name` of the data repo
-   - `DATA_REPO_TOKEN`: the token from step 2
-4. Open `https://<service>.onrender.com/health`. The first request after 15 idle minutes takes
+2. Open `https://<service>.onrender.com/health`. The first request after 15 idle minutes takes
    about a minute while the free instance wakes up.
 
 Render's free Postgres expires after 30 days. Create a new one, point `DATABASE_URL` at it, and
 redeploy: the app creates its tables on startup. Counters only matter for the current day, so
 nothing important is lost.
 
-To update the data, push to the data repo, then **Manual Deploy > Clear build cache & deploy**.
+To update the data, push to this repo (update `data/<show>/`), then **Manual Deploy > Clear build cache & deploy**.
 
 ## Run locally
 

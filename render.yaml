@@ -22,10 +22,6 @@ services:
         sync: false
       - key: GEMINI_API_KEY           # free-tier key from Google AI Studio
         sync: false
-      - key: DATA_REPO                # owner/name of the private data repo
-        sync: false
-      - key: DATA_REPO_TOKEN          # read-only token for that repo
-        sync: false
       - key: IP_HASH_SALT             # IPs are stored only as salted hashes
         generateValue: true
       - key: DATABASE_URL

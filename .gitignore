@@ -27,3 +27,9 @@ spotify_transcript.txt
 # Per-show outputs (keep the folder)
 artifacts/*
 !artifacts/.gitkeep
+
+# Deployment data (kept locally, uploaded to Render manually)
+data/
+
+# Logs and temp files
+*.log
