@@ -2,13 +2,16 @@
 # Render build step: clone the data repo (with Git LFS for large DB files).
 set -euo pipefail
 
-# Use HTTPS with a GitHub token (Render doesn't have SSH keys)
+# Use HTTPS with a GitHub token (Render doesn't have SSH keys).
 GITHUB_TOKEN="${GITHUB_TOKEN:-}"
 if [ -n "$GITHUB_TOKEN" ]; then
   DATA_REPO="https://x-access-token:${GITHUB_TOKEN}@github.com/sharkybe/podcast_agent_data.git"
 else
+  # Fallback to SSH (only works locally, not on Render)
   DATA_REPO="git@github.com:sharkybe/podcast_agent_data.git"
+  export GIT_SSH_COMMAND="ssh -o StrictHostKeyChecking=accept-new"
 fi
+
 dest="${PODCAST_DATA_DIR:-data}"
 
 # Install git-lfs if not present (Render's Python image doesn't include it).
@@ -24,9 +27,6 @@ if ! command -v git-lfs &>/dev/null; then
   git lfs install
 fi
 
-# StrictHostKeyChecking=accept-new auto-accepts GitHub's SSH key on first connect
-# (Render rebuilds from scratch each deploy, so this is safe)
-export GIT_SSH_COMMAND="ssh -o StrictHostKeyChecking=accept-new"
 echo "Cloning data from: $DATA_REPO"
 git clone "$DATA_REPO" "$dest"
 
