@@ -13,7 +13,6 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 dest="$repo_root/data"
-show="אמא-אבא-עינת-נתן-ויובל-נתן"
 DATA_REPO="${DATA_REPO:-sharkybe/podcast_agent_data}"
 
 if [ -n "${DATA_REPO_URL:-}" ]; then
@@ -57,7 +56,7 @@ GIT_LFS_SKIP_SMUDGE=1 git clone --quiet --depth 1 "${branch_args[@]}" "$url" "$c
 lfs_files="$(git -C "$clone" lfs ls-files -n)"
 skip="$(printf '%s\n' "$lfs_files" | grep '/index/.*\.db$' | grep -v -- '-[0-9]*d\.db$' || true)"
 if printf '%s\n' "$lfs_files" | grep -q -- '/index/.*-[0-9]*d\.db$' && [ -n "$skip" ]; then
-  echo "Skipping full-size index: $(printf '%s\n' "$skip" | xargs -n1 basename | tr '\n' ' ')"
+  echo "Skipping full-size index: $(printf '%s\n' "$skip" | while IFS= read -r f; do basename "$f"; done | tr '\n' ' ')"
   git -C "$clone" lfs pull --exclude="$(printf '%s\n' "$skip" | paste -sd, -)"
   while IFS= read -r f; do rm -f "$clone/$f"; done <<< "$skip"   # pointers would look like tiny indexes
 else
@@ -73,13 +72,17 @@ else
   mv "$clone" "$dest"
 fi
 
-test -f "$dest/$show/episodes.csv" || { echo "ERROR: $show/episodes.csv missing in ${DATA_REPO}" >&2; exit 1; }
-ls "$dest/$show"/index/*.db >/dev/null 2>&1 || { echo "ERROR: no $show/index/*.db in ${DATA_REPO}" >&2; exit 1; }
+# Exactly one show folder (one with episodes.csv), whatever its name
+shows=()
+for d in "$dest"/*/; do [ -f "$d/episodes.csv" ] && shows+=("${d%/}"); done
+[ "${#shows[@]}" -eq 1 ] || { echo "ERROR: expected one show folder with episodes.csv in ${DATA_REPO}, found ${#shows[@]}" >&2; exit 1; }
+show_dir="${shows[0]}"
+ls "$show_dir"/index/*.db >/dev/null 2>&1 || { echo "ERROR: no index/*.db in $show_dir" >&2; exit 1; }
 # An LFS pointer instead of the real file means the LFS download failed (e.g. LFS bandwidth quota)
-for db in "$dest/$show"/index/*.db; do
+for db in "$show_dir"/index/*.db; do
   if head -c 100 "$db" | grep -q "git-lfs.github.com/spec"; then
     echo "ERROR: $(basename "$db") is still a Git LFS pointer; the LFS download failed" >&2
     exit 1
   fi
 done
-echo "Data ready: $(cd "$dest/$show/index" && ls -l *.db | awk '{print $NF" ("$5" bytes)"}' | tr '\n' ' ')"
+echo "Data ready in data/$(basename "$show_dir"): $(cd "$show_dir/index" && ls -l *.db | awk '{print $NF" ("$5" bytes)"}' | tr '\n' ' ')"
