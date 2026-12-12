@@ -10,7 +10,8 @@ from podcast_skill.ask import Asker  # noqa: E402
 from podcast_skill.index import index_show  # noqa: E402
 from podcast_skill.paths import ShowPaths  # noqa: E402
 from podcast_skill.server.app import (  # noqa: E402
-    create_app, embedder_for_index, find_index_file, ip_key, normalise_question,
+    create_app, embedder_for_index, find_data_dir, find_index_file, ip_key,
+    normalise_question,
 )
 from podcast_skill.server.store import MemoryStore  # noqa: E402
 
@@ -182,6 +183,23 @@ def test_normalise_question_and_ip_key():
     assert normalise_question("שָׁלוֹם") == "שלום"
     assert ip_key("2001:db8:1:2:aaaa::1", "s") == ip_key("2001:db8:1:2:bbbb::9", "s")
     assert ip_key("1.2.3.4", "s") != ip_key("1.2.3.5", "s")
+
+
+def test_find_data_dir(config, tmp_path):
+    show = tmp_path / "data" / "my-show"
+    (show / "index").mkdir(parents=True)
+    (show / "episodes.csv").write_text("id\n")
+
+    # an explicit show folder is used as-is
+    assert find_data_dir(config, str(show)) == show.resolve()
+    # a folder of shows (the cloned data repo) descends into the single show inside it
+    assert find_data_dir(config, str(tmp_path / "data")) == show.resolve()
+    # a folder with no shows is returned as-is (find_index_file then raises the clear error)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert find_data_dir(config, str(empty)) == empty.resolve()
+    with pytest.raises(FileNotFoundError, match="not found"):
+        find_data_dir(config, str(tmp_path / "nope"))
 
 
 def test_server_picks_the_compact_index_and_its_dimensions(config, show, tmp_path):  # noqa: F811

@@ -58,7 +58,9 @@ Set in `config.yaml` under `server:`. All reset at midnight Israel time.
 
 ## The data
 
-The index holds transcript text. It lives in this repo under `data/<show>/`:
+The index holds transcript text, so it lives in a separate private repo,
+[podcast_agent_data](https://github.com/sharkybe/podcast_agent_data), with the `.db` files in Git LFS.
+At build time `scripts/fetch_data.sh` clones it into `data/`, which then looks like this:
 
 ```
 data/אמא-אבא-עינת-נתן-ויובל-נתן/
@@ -68,7 +70,8 @@ data/אמא-אבא-עינת-נתן-ויובל-נתן/
 ```
 
 The server picks the smallest `.db` in `data/<show>/index/` and embeds questions with the model and size
-stored in that file, so the 512-dimension copy just works.
+stored in that file, so the 512-dimension copy just works. `PODCAST_DATA_DIR` (`data` in render.yaml)
+may point at the show folder or at a folder holding exactly one show.
 
 ## Deploy
 
@@ -76,6 +79,12 @@ stored in that file, so the 512-dimension copy just works.
    service and the free Postgres. It asks for:
    - `OPEN_AI_API_KEY`: your OpenAI key (question embeddings, about $0.04 per 1,000 questions)
    - `GEMINI_API_KEY`: the free AI Studio key
+   - `GITHUB_TOKEN`: a fine-grained GitHub token (Settings > Developer settings > Fine-grained tokens)
+     with access to `podcast_agent_data` only and the permission **Contents: Read-only**. The build
+     clones the data with it.
+
+   For a service created before `GITHUB_TOKEN` was in render.yaml, add it by hand under
+   **Environment** in the service's settings.
 2. Open `https://<service>.onrender.com/health`. The first request after 15 idle minutes takes
    about a minute while the free instance wakes up.
 
@@ -83,7 +92,11 @@ Render's free Postgres expires after 30 days. Create a new one, point `DATABASE_
 redeploy: the app creates its tables on startup. Counters only matter for the current day, so
 nothing important is lost.
 
-To update the data, push commits to [podcast_agent_data](https://github.com/shahybe/podcast_agent_data), then **Manual Deploy > Clear build cache & deploy** on Render.
+To update the data, push commits to [podcast_agent_data](https://github.com/sharkybe/podcast_agent_data),
+then **Manual Deploy > Deploy latest commit** on Render (every build clones the data afresh).
+
+GitHub's free plan includes 1 GB of LFS download a month, and every build downloads the `.db` files
+once. If a build fails with "still a Git LFS pointer", that quota is the likely cause.
 
 ## Run locally
 
