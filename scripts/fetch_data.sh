@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Render build step: clone the data repo (podcast_agent_data, large files in Git LFS) into data/.
+# Render build step: clone the data repo (podcast_agent_data, large files in Git LFS) and put its
+# data/<show>/ folder at data/<show>/ in this repo.
 #
 # Env (set in the Render dashboard):
 #   GITHUB_TOKEN   fine-grained GitHub token with read-only "Contents" access to podcast_agent_data
@@ -42,15 +43,35 @@ fi
 git lfs install --skip-repo >/dev/null
 
 # A fresh clone every build: a left-over data/ (build cache) would make `git clone` fail.
-rm -rf "$dest"
+clone="$repo_root/.data_clone"
+rm -rf "$dest" "$clone"
 branch_args=()
 if [ -n "${DATA_REPO_REF:-}" ]; then
   branch_args=(--branch "$DATA_REPO_REF")
 fi
-echo "Cloning ${DATA_REPO} into data/"
-git clone --quiet --depth 1 "${branch_args[@]}" "$url" "$dest"
-git -C "$dest" lfs pull
-rm -rf "$dest/.git"   # drops the token from the clone's config, and the duplicate LFS objects
+echo "Cloning ${DATA_REPO}"
+GIT_LFS_SKIP_SMUDGE=1 git clone --quiet --depth 1 "${branch_args[@]}" "$url" "$clone"
+
+# Download only the LFS files the server needs: when a compact index (<model>-<N>d.db) exists, skip
+# the full-size .db files. This keeps each build well inside GitHub's free LFS bandwidth.
+lfs_files="$(git -C "$clone" lfs ls-files -n)"
+skip="$(printf '%s\n' "$lfs_files" | grep '/index/.*\.db$' | grep -v -- '-[0-9]*d\.db$' || true)"
+if printf '%s\n' "$lfs_files" | grep -q -- '/index/.*-[0-9]*d\.db$' && [ -n "$skip" ]; then
+  echo "Skipping full-size index: $(printf '%s\n' "$skip" | xargs -n1 basename | tr '\n' ' ')"
+  git -C "$clone" lfs pull --exclude="$(printf '%s\n' "$skip" | paste -sd, -)"
+  while IFS= read -r f; do rm -f "$clone/$f"; done <<< "$skip"   # pointers would look like tiny indexes
+else
+  git -C "$clone" lfs pull
+fi
+rm -rf "$clone/.git"   # drops the token from the clone's config, and the duplicate LFS objects
+
+# The data repo keeps the show under data/<show>/; older layouts had <show>/ at the root.
+if [ -d "$clone/data" ]; then
+  mv "$clone/data" "$dest"
+  rm -rf "$clone"
+else
+  mv "$clone" "$dest"
+fi
 
 test -f "$dest/$show/episodes.csv" || { echo "ERROR: $show/episodes.csv missing in ${DATA_REPO}" >&2; exit 1; }
 ls "$dest/$show"/index/*.db >/dev/null 2>&1 || { echo "ERROR: no $show/index/*.db in ${DATA_REPO}" >&2; exit 1; }
