@@ -33,3 +33,4 @@ data/
 
 # Logs and temp files
 *.log
+.data_clone/

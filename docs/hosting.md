@@ -63,7 +63,7 @@ The index holds transcript text, so it lives in a separate private repo,
 At build time `scripts/fetch_data.sh` clones it into `data/`, which then looks like this:
 
 ```
-data/אמא-אבא-עינת-נתן-ויובל-נתן/
+data/Einat Natan/
   episodes.csv
   show.json
   index/text-embedding-3-large-512d.db      # the compact copy (phase 2)
