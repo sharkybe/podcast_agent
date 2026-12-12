@@ -77,14 +77,24 @@ def server_settings(config: dict[str, Any]) -> dict[str, Any]:
 # ---------------------------------------------------------------- data folder
 
 
+def _show_folders(root: Path) -> list[Path]:
+    return sorted(p for p in root.iterdir() if (p / "episodes.csv").exists()) if root.is_dir() else []
+
+
 def find_data_dir(config: dict[str, Any], data_dir: Optional[str]) -> Path:
     if data_dir:
         path = Path(data_dir).expanduser()
         if not path.is_dir():
             raise FileNotFoundError(f"Data folder {path} not found (server.data_dir / PODCAST_DATA_DIR)")
-        return path.resolve()
+        path = path.resolve()
+        if not (path / "episodes.csv").exists():
+            # A folder of shows (e.g. the cloned data repo): descend when there is exactly one show
+            shows = _show_folders(path)
+            if len(shows) == 1:
+                return shows[0]
+        return path
     root = artifacts_dir(config)
-    shows = sorted(p for p in root.iterdir() if (p / "episodes.csv").exists()) if root.is_dir() else []
+    shows = _show_folders(root)
     if len(shows) != 1:
         raise FileNotFoundError(
             f"Set server.data_dir or PODCAST_DATA_DIR: found {len(shows)} show folders under {root}"

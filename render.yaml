@@ -8,7 +8,7 @@ services:
     plan: free
     region: frankfurt
     buildCommand: pip install -r requirements-server.txt && scripts/fetch_data.sh
-    # fetch_data.sh clones podcast_agent_data.git into data/
+    # fetch_data.sh clones podcast_agent_data (Git LFS) into data/; it needs GITHUB_TOKEN below
     startCommand: uvicorn --factory podcast_skill.server.app:create_app --host 0.0.0.0 --port $PORT
     healthCheckPath: /health
     autoDeploy: true
@@ -17,8 +17,10 @@ services:
         value: 3.13.1
       - key: PYTHONPATH
         value: src
-      - key: PODCAST_DATA_DIR
+      - key: PODCAST_DATA_DIR         # data/ holds one show folder; the server finds it
         value: data
+      - key: GITHUB_TOKEN             # fine-grained token, read-only Contents on podcast_agent_data only
+        sync: false
       - key: OPEN_AI_API_KEY          # embeddings of the questions (name set by index.api_key_env)
         sync: false
       - key: GEMINI_API_KEY           # free-tier key from Google AI Studio
