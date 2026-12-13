@@ -59,11 +59,7 @@ def test_conversations_and_follow_ups(store):
     assert store.get_conversation("c1").follow_ups == 0
 
 
-def test_cache_and_cleanup(store):
-    store.cache_put("k", {"answer": "שלום", "references": []})
-    store.cache_put("k", {"answer": "שלום 2", "references": []})
-    assert store.cache_get("k")["answer"] == "שלום 2"
-    assert store.cache_get("missing") is None
+def test_cleanup(store):
     store.take(DAY, [("user", "u", 5)])
     store.save_conversation(Conversation("old", "u", "q", "a", 0), DAY)
     store.cleanup(DAY + dt.timedelta(days=1))

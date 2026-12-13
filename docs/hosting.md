@@ -35,7 +35,7 @@ inserted as text, never as HTML.
 
 | Method and path | Body | Returns |
 | --- | --- | --- |
-| `POST /api/ask` | `{"question": "..."}` | `id`, `answer` (null on fallback), `references`, `fallback`, `fallback_reason`, `cached`, `questions_left`, `follow_ups_left`, `coverage` |
+| `POST /api/ask` | `{"question": "..."}` | `id`, `answer` (null on fallback), `references`, `fallback`, `fallback_reason`, `questions_left`, `follow_ups_left`, `coverage` |
 | `POST /api/ask/{id}/follow-up` | `{"question": "..."}` | the same fields, for the one follow-up |
 | `GET /api/limits` | | `questions_left`, `questions_per_day`, `follow_ups_per_question`, `max_question_chars`, `resets_at` |
 | `GET /health` | | `{"status": "ok", ...}` for Render's health check |
@@ -60,8 +60,8 @@ Set in `config.yaml` under `server:`. All reset at midnight Israel time.
 - Questions up to 300 characters.
 - When Gemini fails (busy, rate limit), the result lists episodes (`fallback_reason: llm_unavailable`)
   and neither the question nor the follow-up is counted.
-- Answers to first questions are cached by normalised question, so a repeated question costs no
-  Gemini call. It still counts as one of the user's questions (`count_cached: true`).
+- Answers are not cached: every question is a new search and a new Gemini call. (An earlier
+  `answer_cache` table is dropped when the server starts.)
 
 ## The data
 

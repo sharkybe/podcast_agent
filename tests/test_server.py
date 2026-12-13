@@ -11,7 +11,6 @@ from podcast_skill.index import index_show  # noqa: E402
 from podcast_skill.paths import ShowPaths  # noqa: E402
 from podcast_skill.server.app import (  # noqa: E402
     create_app, embedder_for_index, find_data_dir, find_index_file, ip_key,
-    normalise_question,
 )
 from podcast_skill.server.store import MemoryStore  # noqa: E402
 
@@ -58,7 +57,7 @@ def test_ask_returns_answer_references_and_sets_cookie(setup):
     assert data["answer"] == "They talk about food [1]."
     assert data["references"][0]["episode_id"] == 1
     assert data["questions_left"] == 2 and data["follow_ups_left"] == 1
-    assert data["fallback"] is False and data["cached"] is False
+    assert data["fallback"] is False
     assert "error" not in data
     assert "food food food" not in r.text          # never transcript text
     assert "pa_uid" in r.cookies
@@ -134,18 +133,13 @@ def test_global_budget_gives_episode_list_without_calling_the_llm(setup):
     assert data["questions_left"] == 2               # and it didn't count
 
 
-def test_repeated_question_is_cached(setup):
+def test_repeated_question_is_a_new_search(setup):
     make, llm, *_ = setup
     client = make()
     ask(client, "What about FOOD?")
     calls = len(llm.prompts)
-    other = make()
-    data = ask(other, "what about food").json()      # another user, same question
-    assert data["cached"] is True and data["answer"] == "They talk about food [1]."
-    assert len(llm.prompts) == calls
-    assert data["questions_left"] == 2               # count_cached: true
-    # and a cached answer can still get its follow-up
-    assert other.post(f"/api/ask/{data['id']}/follow-up", json={"question": "x"}).status_code == 200
+    data = ask(make(), "what about food").json()
+    assert len(llm.prompts) > calls and "cached" not in data
 
 
 def test_question_validation(setup):
@@ -178,9 +172,7 @@ def test_home_escapes_the_show_title(config, show):  # noqa: F811
     assert "<b>" not in page and "&lt;b&gt;" in page
 
 
-def test_normalise_question_and_ip_key():
-    assert normalise_question("  מה  אומרים על אוכל?! ") == normalise_question("מה אומרים על אוכל")
-    assert normalise_question("שָׁלוֹם") == "שלום"
+def test_ip_key():
     assert ip_key("2001:db8:1:2:aaaa::1", "s") == ip_key("2001:db8:1:2:bbbb::9", "s")
     assert ip_key("1.2.3.4", "s") != ip_key("1.2.3.5", "s")
 

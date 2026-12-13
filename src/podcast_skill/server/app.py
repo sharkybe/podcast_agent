@@ -14,8 +14,7 @@ Limits (all per day, reset at midnight Israel time, settings in config.yaml `ser
   tier. Past that, questions still get the list of relevant episodes, without a written answer.
 
 A question whose answer failed (Gemini busy, or the daily budget used up) doesn't count against
-the user. Answers to first questions are cached by normalised question, so a repeated question
-costs no Gemini call.
+the user. Answers are not cached: every question is a new search.
 
 Run locally:  python -m podcast_skill serve        (in-memory counters)
 On Render:    see render.yaml                       (counters in Render's free Postgres)
@@ -31,7 +30,6 @@ import secrets
 import sqlite3
 import sys
 import time
-import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -56,7 +54,6 @@ DEFAULTS: dict[str, Any] = {
     "answers_per_day": 300,           # Gemini answers for the whole service (questions + follow-ups)
     "max_question_chars": 300,
     "timezone": "Asia/Jerusalem",
-    "count_cached": True,             # a cached answer still counts as one of the user's questions
     "trust_proxy": True,              # take the client IP from X-Forwarded-For (Render sets it)
     "cookie_name": "pa_uid",
     "keep_days": 3,                   # counters and follow-up history are dropped after this
@@ -137,13 +134,6 @@ def embedder_for_index(config: dict[str, Any], db_file: Path) -> OpenAIEmbedder:
 
 
 # ---------------------------------------------------------------- helpers
-
-
-def normalise_question(question: str) -> str:
-    text = unicodedata.normalize("NFKC", question).lower()
-    text = re.sub(r"[֑-ׇ]", "", text)          # Hebrew vowel points and cantillation
-    text = re.sub(r"[^\w\s]", " ", text)
-    return " ".join(text.split())
 
 
 def client_ip(request: Request, trust_proxy: bool) -> str:
@@ -247,10 +237,6 @@ def create_app(config: Optional[dict[str, Any]] = None, *, asker: Optional[Asker
         print(f"Loaded {db_file.name}: {len(asker.index.rows)} chunks; {asker.coverage}", file=sys.stderr)
     store = store or build_store(os.environ.get("DATABASE_URL"))
     salt = os.environ.get("IP_HASH_SALT") or "podcast-agent"
-    index_signature = hashlib.sha256(
-        f"{asker.embedder.model}|{asker.embedder.dimensions}|{len(asker.index.rows)}|{asker.coverage}".encode()
-    ).hexdigest()[:12]
-
     def today() -> dt.date:
         return clock().astimezone(tz).date()
 
@@ -337,20 +323,6 @@ def create_app(config: Optional[dict[str, Any]] = None, *, asker: Optional[Asker
         personal = [("user", who.user, int(s["questions_per_day"])),
                     ("ip", who.ip, int(s["questions_per_ip_per_day"]))]
 
-        cache_key = f"{index_signature}|{normalise_question(question)}"
-        cached = store.cache_get(cache_key)
-        if cached is not None:
-            if s["count_cached"] and not store.take(day, personal):
-                return finish(_error(429, "daily_limit", "No questions left today.", questions_left=0,
-                                     resets_at=resets_at()), who)
-            conv_id = secrets.token_urlsafe(12)
-            store.save_conversation(Conversation(conv_id, who.user, cached["standalone_question"],
-                                                 cached["answer"] or NO_ANSWER, 0), day)
-            return finish(JSONResponse({
-                "id": conv_id, **cached, "question": question, "cached": True, "fallback_reason": None,
-                "questions_left": remaining(who, day), "follow_ups_left": int(s["follow_ups_per_question"]),
-            }), who)
-
         if not store.take(day, personal):
             return finish(_error(429, "daily_limit", "No questions left today.", questions_left=0,
                                  resets_at=resets_at()), who)
@@ -364,14 +336,12 @@ def create_app(config: Optional[dict[str, Any]] = None, *, asker: Optional[Asker
             return finish(_error(503, "unavailable", "The service could not search right now. Try again soon."), who)
         if result.fallback:   # no written answer: the question doesn't count
             store.give_back(day, personal + (budget if use_llm else []))
-        else:
-            store.cache_put(cache_key, _public(result))
 
         conv_id = secrets.token_urlsafe(12)
         store.save_conversation(Conversation(conv_id, who.user, result.standalone_question,
                                              result.answer or NO_ANSWER, 0), day)
         return finish(JSONResponse({
-            "id": conv_id, **_public(result), "cached": False, "fallback_reason": fallback_reason(result, use_llm),
+            "id": conv_id, **_public(result), "fallback_reason": fallback_reason(result, use_llm),
             "questions_left": remaining(who, day), "follow_ups_left": int(s["follow_ups_per_question"]),
         }), who)
 
@@ -404,7 +374,7 @@ def create_app(config: Optional[dict[str, Any]] = None, *, asker: Optional[Asker
         after = store.get_conversation(conv_id)
         used = after.follow_ups if after else limit
         return finish(JSONResponse({
-            "id": conv_id, **_public(result), "cached": False, "fallback_reason": fallback_reason(result, use_llm),
+            "id": conv_id, **_public(result), "fallback_reason": fallback_reason(result, use_llm),
             "questions_left": remaining(who, day), "follow_ups_left": max(0, limit - used),
         }), who)
 
