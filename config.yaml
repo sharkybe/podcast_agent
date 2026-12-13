@@ -70,6 +70,7 @@ server:                             # hosted answer API (`serve`, Render): limit
   keep_days: 3                      # counters and follow-up history kept this long
   skill_url: https://github.com/sharkybe/podcast_agent#readme   # "use the skill" link for Claude Pro users
   host_name: עינת נתן               # who greets visitors on the chat page; null = the feed's author (show.json)
+  podcast_url: null                 # link on the show name in the greeting; null = the Spotify show page from show.json
 
 display:
   fix_rtl: true                     # reorder Hebrew for terminals without right-to-left support (VS Code); terminal only, never JSON/files

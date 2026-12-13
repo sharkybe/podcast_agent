@@ -62,6 +62,7 @@ DEFAULTS: dict[str, Any] = {
     "keep_days": 3,                   # counters and follow-up history are dropped after this
     "skill_url": "https://github.com/sharkybe/podcast_agent#readme",   # for Claude Pro users
     "host_name": None,                # who greets on the page; null = the feed's author (show.json)
+    "podcast_url": None,              # link on the show name in the greeting; null = show.json spotify_show_url
 }
 
 NO_ANSWER = "(no answer was given)"
@@ -190,14 +191,19 @@ def _public(result: AskResult) -> dict[str, Any]:
 PAGE_TEMPLATE = Path(__file__).with_name("static") / "index.html"
 
 
-def render_home(show_title: str, settings: dict[str, Any], coverage: str, host_name: str = "") -> str:
+def render_home(show_title: str, settings: dict[str, Any], coverage: str, host_name: str = "",
+                podcast_url: str = "") -> str:
     """The chat page: one static file with a few values filled in."""
     import html
 
     host = (host_name or "").strip()
+    url = (podcast_url or "").strip()
+    if not re.match(r"https?://", url):
+        url = ""
     values = {
         "TITLE": html.escape(show_title),
         "HOST": html.escape(host),
+        "PODCAST_URL": html.escape(url, quote=True),
         "HOST_INITIAL": html.escape(host[:1] or show_title[:1] or "?"),
         "MAX_CHARS": str(int(settings["max_question_chars"])),
         "PER_DAY": str(int(settings["questions_per_day"])),
@@ -215,7 +221,8 @@ def render_home(show_title: str, settings: dict[str, Any], coverage: str, host_n
 
 def create_app(config: Optional[dict[str, Any]] = None, *, asker: Optional[Asker] = None,
                store: Optional[Store] = None, now: Optional[Callable[[], dt.datetime]] = None,
-               show_title: Optional[str] = None, host_name: Optional[str] = None) -> FastAPI:
+               show_title: Optional[str] = None, host_name: Optional[str] = None,
+               podcast_url: Optional[str] = None) -> FastAPI:
     """Build the app. Tests pass their own asker, store and clock; uvicorn calls it with none
     (`uvicorn --factory podcast_skill.server.app:create_app`)."""
     if config is None:
@@ -236,6 +243,7 @@ def create_app(config: Optional[dict[str, Any]] = None, *, asker: Optional[Asker
             show = json.loads(paths.show_json.read_text(encoding="utf-8"))
             show_title = show_title or show.get("title")
             host_name = host_name or show.get("author")
+            podcast_url = podcast_url or show.get("spotify_show_url")
         print(f"Loaded {db_file.name}: {len(asker.index.rows)} chunks; {asker.coverage}", file=sys.stderr)
     store = store or build_store(os.environ.get("DATABASE_URL"))
     salt = os.environ.get("IP_HASH_SALT") or "podcast-agent"
@@ -298,7 +306,8 @@ def create_app(config: Optional[dict[str, Any]] = None, *, asker: Optional[Asker
     def health() -> dict[str, Any]:
         return {"status": "ok", "chunks": len(asker.index.rows), "coverage": asker.coverage}
 
-    home_page = render_home(show_title or "Podcast", s, asker.coverage, s["host_name"] or host_name or "")
+    home_page = render_home(show_title or "Podcast", s, asker.coverage, s["host_name"] or host_name or "",
+                            s["podcast_url"] or podcast_url or "")
 
     @app.get("/", response_class=HTMLResponse)
     def home() -> HTMLResponse:

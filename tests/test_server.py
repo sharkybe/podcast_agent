@@ -234,3 +234,9 @@ def test_home_without_a_host_name(config, show):  # noqa: F811
     asker = Asker(config, show, embedder=embedder, llm=FakeLLM())
     page = TestClient(create_app(config, asker=asker, store=MemoryStore(), show_title="Show")).get("/").text
     assert "{{" not in page and 'id="host-line"></div>' in page
+
+
+def test_home_links_the_podcast_only_over_http(setup):
+    make, *_ = setup
+    assert 'data-url="https://open.spotify.com/show/abc"' in make(podcast_url="https://open.spotify.com/show/abc").get("/").text
+    assert 'data-url=""' in make(podcast_url="javascript:alert(1)").get("/").text

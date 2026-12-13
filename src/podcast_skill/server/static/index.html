@@ -40,6 +40,7 @@ header.top .wrap { display:flex; align-items:center; gap:12px; padding-top:12px;
 .bubble p { margin:.4em 0; }
 .bubble p:first-child { margin-top:0; }
 .bubble p:last-child { margin-bottom:0; }
+.msg.host .bubble a { color:var(--accent); }
 .bubble ul { margin:.4em 0; padding-inline-start:1.3em; }
 .bubble li { margin:.3em 0; }
 .cite { color:var(--accent); text-decoration:none; font-size:.85em; white-space:nowrap; }
@@ -100,7 +101,7 @@ button.send:disabled { opacity:.5; cursor:default; }
 <main class="wrap" id="chat" aria-live="polite">
   <div class="msg host">
     <div class="avatar small" aria-hidden="true">{{HOST_INITIAL}}</div>
-    <div class="bubble" id="greeting"></div>
+    <div class="bubble" id="greeting" data-url="{{PODCAST_URL}}"></div>
   </div>
   <aside class="sysnote">
     <p>התשובות נכתבות אוטומטית על ידי Gemini מתוך תמלולים אוטומטיים של הפרקים, ולכן עלולות להיות בהן טעויות. כדאי לבדוק בפרק עצמו.</p>
@@ -160,9 +161,17 @@ button.send:disabled { opacity:.5; cursor:default; }
   }
 
   // The opening message from the host
-  $("greeting").append(el("p", {},
-    HOST ? `היי, אני ${HOST}, ויש לי פודקאסט בשם "${TITLE}".` : `היי, זה הפודקאסט "${TITLE}".`));
-  $("greeting").append(el("p", {}, "אפשר לשאול אותי על כל נושא שעלה בפרקים, ואענה עם הפניות לפרק ולרגע שבו דיברנו על זה. במה אפשר לעזור?"));
+  const greeting = $("greeting");
+  const podcastUrl = greeting.dataset.url;
+  const showName = podcastUrl ? el("a", { href: podcastUrl, target: "_blank", rel: "noopener" }, TITLE) : TITLE;
+  greeting.append(el("p", {}, "היי,"));
+  if (HOST) {
+    greeting.append(el("p", {}, `כאן הבוטית הווירטואלית של ${HOST}.`, el("br"),
+                       "אתם בטח מכירים את הפודקאסט שלי \u201d", showName, "\u201d."));
+  } else {
+    greeting.append(el("p", {}, "כאן הבוטית הווירטואלית של הפודקאסט \u201d", showName, "\u201d."));
+  }
+  greeting.append(el("p", {}, "הצ׳אט הזה נועד כדי שתוכלו לשאול אותי שאלות בכל נושא שעלה בפרקים, ואני אנסה לענות עם הפניות לפרק ולרגע שבו מדברים על זה. במה אפשר לעזור?"));
 
   function setLeft(n) {
     if (typeof n !== "number") return;

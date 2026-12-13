@@ -10,8 +10,9 @@ and dark theme and no build step or outside scripts. It looks like a chat with t
 
 - a header with the show title and the host's name (`server.host_name`, or the feed's author from
   `show.json` when that is null);
-- an opening message from the host: "Hi, I'm <host>, I have a podcast called <show>. How can I
-  help?", followed by a small note: answers are written automatically by Gemini from automatic
+- an opening message: "Hi, this is <host>'s virtual bot. You probably know my podcast <show>
+  (linked to `server.podcast_url`, or the Spotify show page from `show.json`). This chat is for
+  asking me about anything that came up in the episodes...", followed by a small note: answers are written automatically by Gemini from automatic
   transcripts, questions go to OpenAI and Google and Google's free tier may use them, the number of
   searchable episodes, and a link to the skill for Claude Pro users (`server.skill_url`);
 - a message box pinned to the bottom (Enter sends, Shift+Enter is a new line) with a character
