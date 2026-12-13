@@ -1,0 +1,2 @@
+# Open embedding models run locally (scripts/embedding_eval.py --models local:<id>). Weights come from Hugging Face.
+sentence-transformers>=3.0.0

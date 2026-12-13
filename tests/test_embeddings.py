@@ -51,3 +51,32 @@ def test_gemini_embedding_001_uses_task_type():
 def test_gemini_rejects_unknown_role():
     with pytest.raises(ValueError):
         GeminiEmbedder(role="passage")
+
+
+class FakeST:
+    def __init__(self):
+        self.seen = []
+
+    def encode(self, texts, batch_size, convert_to_numpy, normalize_embeddings):
+        self.seen.extend(texts)
+        return np.array([[len(t), 1.0, 2.0, 3.0] for t in texts], dtype=np.float32)
+
+
+def test_local_e5_adds_prefixes_and_truncates():
+    from podcast_skill.embeddings import LocalEmbedder
+
+    fake = FakeST()
+    q = LocalEmbedder("intfloat/multilingual-e5-large", role="query", dimensions=2, model_obj=fake)
+    d = LocalEmbedder("intfloat/multilingual-e5-large", role="document")   # shares the loaded model
+    assert q.embed(["שלום"]).shape == (1, 2)
+    d.embed(["x"])
+    assert fake.seen == ["query: שלום", "passage: x"]
+
+
+def test_local_bge_m3_has_no_prefix():
+    from podcast_skill.embeddings import LocalEmbedder
+
+    fake = FakeST()
+    vectors = LocalEmbedder("BAAI/bge-m3", role="query", model_obj=fake).embed(["a"])
+    assert fake.seen == ["a"]
+    assert np.isclose(np.linalg.norm(vectors[0]), 1.0)

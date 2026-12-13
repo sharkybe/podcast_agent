@@ -151,6 +151,52 @@ class GeminiEmbedder:
         return normalize(np.array(vectors, dtype=np.float32))
 
 
+# Prefixes the model was trained with; models not listed get none (e.g. BAAI/bge-m3).
+LOCAL_PREFIX = {
+    "intfloat/multilingual-e5": {"query": "query: ", "document": "passage: "},
+    "google/embeddinggemma": {"query": "task: search result | query: ", "document": "title: none | text: "},
+}
+_LOCAL_MODELS: dict[str, Any] = {}
+
+
+class LocalEmbedder:
+    """Open model run on this machine with sentence-transformers (`pip install sentence-transformers`).
+
+    Weights are downloaded from Hugging Face on first use. The loaded model is shared by the query
+    and document embedders of the same name.
+    """
+
+    def __init__(self, model: str, role: str = "document", dimensions: Optional[int] = None,
+                 batch_size: int = 32, model_obj: Any = None):
+        if role not in ("query", "document"):
+            raise ValueError(f"role must be 'query' or 'document', not {role!r}")
+        self.model = model
+        self.role = role
+        self.dimensions = dimensions
+        self.batch_size = batch_size
+        if model_obj is not None:
+            _LOCAL_MODELS[model] = model_obj
+        prefixes = next((v for k, v in LOCAL_PREFIX.items() if model.startswith(k)), {})
+        self.prefix = prefixes.get(role, "")
+
+    def _get_model(self):
+        if self.model not in _LOCAL_MODELS:
+            from sentence_transformers import SentenceTransformer
+
+            _LOCAL_MODELS[self.model] = SentenceTransformer(self.model)
+        return _LOCAL_MODELS[self.model]
+
+    def embed(self, texts: Sequence[str]) -> np.ndarray:
+        if not texts:
+            return np.zeros((0, 0), dtype=np.float32)
+        vectors = self._get_model().encode([self.prefix + t for t in texts], batch_size=self.batch_size,
+                                           convert_to_numpy=True, normalize_embeddings=False)
+        vectors = np.asarray(vectors, dtype=np.float32)
+        if self.dimensions:
+            vectors = vectors[:, :self.dimensions]
+        return normalize(vectors)
+
+
 def build_embedder(config: dict[str, Any], model: Optional[str] = None) -> Embedder:
     cfg = section(config, "index")
     return OpenAIEmbedder(

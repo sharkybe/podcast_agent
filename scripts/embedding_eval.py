@@ -2,9 +2,9 @@
 
 Every model searches the exact same chunks: the ones stored in the OpenAI index (400/80 tokens).
 The OpenAI side reuses the stored chunk vectors, so only the eval questions are embedded with
-OpenAI (and only with --with-openai, since that spends OpenAI credits). The Gemini side embeds every
-chunk and question with the free tier, caching each batch on disk so a run that hits the rate limit
-can be resumed. Smaller sizes are made by keeping the first N values and renormalising (both models
+OpenAI (and only with --with-openai, since that spends OpenAI credits). Each candidate (Gemini, or
+an open model run locally with sentence-transformers) embeds every chunk and question, caching each
+batch on disk so a run that hits a rate limit or is stopped can be resumed. Smaller sizes are made by keeping the first N values and renormalising (both models
 are trained for that: OpenAI's `dimensions` and Gemini's `output_dimensionality` do the same).
 
 Metrics and the "chunk contains the answer" rule are the ones in `chunk_eval.py`.
@@ -12,7 +12,8 @@ Metrics and the "chunk contains the answer" rule are the ones in `chunk_eval.py`
 Usage:
     PYTHONPATH=src .venv/bin/python scripts/embedding_eval.py \\
         --show-dir artifacts/<show> --questions eval/questions_he.jsonl \\
-        --out artifacts/_embedding_experiment [--with-openai]
+        --out artifacts/_embedding_experiment [--with-openai] \\
+        [--models gemini-embedding-2,local:BAAI/bge-m3,local:intfloat/multilingual-e5-large]
 """
 from __future__ import annotations
 
@@ -33,7 +34,7 @@ from chunk_eval import evaluate, summarize  # noqa: E402
 from podcast_skill import episodes_csv as csvstore  # noqa: E402
 from podcast_skill.chunking import tiktoken_counter  # noqa: E402
 from podcast_skill.config import load_config, load_dotenv, section  # noqa: E402
-from podcast_skill.embeddings import GeminiEmbedder, OpenAIEmbedder, normalize  # noqa: E402
+from podcast_skill.embeddings import GeminiEmbedder, LocalEmbedder, OpenAIEmbedder, normalize  # noqa: E402
 
 OPENAI_MODEL = "text-embedding-3-large"
 
@@ -152,14 +153,18 @@ def main() -> int:
     parser.add_argument("--index", help="OpenAI index file (default: the largest one in <show-dir>/index)")
     parser.add_argument("--questions", required=True, help="Eval set, JSON lines")
     parser.add_argument("--out", required=True, help="Folder for the embedding cache and results")
-    parser.add_argument("--gemini-model", default="gemini-embedding-2")
-    parser.add_argument("--dims", default="3072,1536,768,512", help="Vector sizes to score, comma-separated")
+    parser.add_argument("--models", default="gemini-embedding-2",
+                        help="Candidates, comma-separated: a Gemini model id, or local:<Hugging Face id> "
+                             "(e.g. local:BAAI/bge-m3, local:intfloat/multilingual-e5-large)")
+    parser.add_argument("--dims", default="3072,1536,1024,768,512", help="Vector sizes to score, comma-separated "
+                        "(sizes above a model's own are skipped)")
+    parser.add_argument("--local-batch", type=int, default=16, help="Texts per forward pass for local models")
     parser.add_argument("--batch", type=int, default=50, help="Texts per Gemini request (keep it fixed when resuming)")
     parser.add_argument("--pause", type=float, default=0.0, help="Seconds to wait between Gemini requests")
     parser.add_argument("--with-openai", action="store_true",
                         help="Embed the questions with OpenAI (spends credits; about 2k tokens)")
     parser.add_argument("--save-index", default="",
-                        help="Also write Gemini index files next to the OpenAI one at these sizes, e.g. 3072,768")
+                        help="Also write an index file per candidate next to the OpenAI one at these sizes, e.g. 3072,768")
     args = parser.parse_args()
 
     load_dotenv()
@@ -200,34 +205,50 @@ def main() -> int:
     else:
         print("Skipping OpenAI: no cached question vectors and no --with-openai")
 
-    gdoc = GeminiEmbedder(model=args.gemini_model, role="document", batch_size=args.batch)
-    gq = GeminiEmbedder(model=args.gemini_model, role="query", batch_size=args.batch)
-    print(f"Embedding {len(rows):,} chunks with {args.gemini_model} (resumes from {out / 'cache'})")
-    started = time.time()
-    gmatrix = embed_cached(gdoc, [r["text"] for r in rows], out / "cache" / f"{args.gemini_model}-chunks", args.batch, args.pause)
-    gqvecs = embed_cached(gq, qtexts, out / "cache" / f"{args.gemini_model}-questions", args.batch, 0)
-    gsec = round(time.time() - started, 1)
-    latencies = []
-    for text in qtexts[:10]:   # one question per request, as the server embeds it
-        t0 = time.time()
-        try:
-            gq.embed([text])
-            latencies.append(time.time() - t0)
-        except Exception as error:
-            print(f"  latency probe failed: {str(error)[:120]}")
-            break
-    models["gemini"] = (gmatrix, gqvecs, {"embed_seconds": gsec,
-                                          "query_latency_ms": round(1000 * float(np.median(latencies))) if latencies else None})
-
-    for d in [int(x) for x in args.save_index.split(",") if x.strip()]:
-        save_index(db_file, gmatrix, args.gemini_model, d)
+    for spec in [m.strip() for m in args.models.split(",") if m.strip()]:
+        local = spec.startswith("local:")
+        model = spec.removeprefix("local:")
+        if local:
+            doc = LocalEmbedder(model, role="document", batch_size=args.local_batch)
+            query = LocalEmbedder(model, role="query", batch_size=args.local_batch)
+            batch, pause = 500, 0.0     # cache granularity only; the model batches internally
+        else:
+            doc = GeminiEmbedder(model=model, role="document", batch_size=args.batch)
+            query = GeminiEmbedder(model=model, role="query", batch_size=args.batch)
+            batch, pause = args.batch, args.pause
+        name = model.split("/")[-1]
+        print(f"Embedding {len(rows):,} chunks with {model} (resumes from {out / 'cache'})")
+        started = time.time()
+        matrix = embed_cached(doc, [r["text"] for r in rows], out / "cache" / f"{name}-chunks", batch, pause)
+        qvecs = embed_cached(query, qtexts, out / "cache" / f"{name}-questions", batch, 0)
+        seconds = round(time.time() - started, 1)
+        latencies = []
+        for text in qtexts[:10]:   # one question per call, as the server embeds it
+            t0 = time.time()
+            try:
+                query.embed([text])
+                latencies.append(time.time() - t0)
+            except Exception as error:
+                print(f"  latency probe failed: {str(error)[:120]}")
+                break
+        models[name] = (matrix, qvecs, {"embed_seconds": seconds,
+                                        "query_latency_ms": round(1000 * float(np.median(latencies))) if latencies else None})
+        # Open models other than Matryoshka-trained ones lose a lot when cut short: score and save
+        # them at their own size only.
+        mrl = not local or model.startswith("google/embeddinggemma")
+        models[name][2]["mrl"] = mrl
+        sizes = [int(x) for x in args.save_index.split(",") if x.strip()]
+        for d in (sizes if mrl else [matrix.shape[1]] if sizes else []):
+            if d <= matrix.shape[1]:
+                save_index(db_file, matrix, name, d)
 
     summary, per_question = [], []
     for name, (matrix, qvecs, extra) in models.items():
-        for d in dims:
+        mrl = extra.pop("mrl", True)
+        for d in (dims if mrl else [matrix.shape[1]]):
             if d > matrix.shape[1]:
                 continue
-            label = f"{OPENAI_MODEL if name == 'openai' else args.gemini_model} @{d}d"
+            label = f"{OPENAI_MODEL if name == 'openai' else name} @{d}d"
             results = evaluate(rows, truncate(matrix, d), questions, truncate(qvecs, d))
             entry = {"model": label, "dims": d, "index_mb": round(len(rows) * d * 4 / 1e6, 1),
                      **summarize(results), **extra}
