@@ -44,7 +44,7 @@ from podcast_skill.ask import AskResult, Asker, Turn
 from podcast_skill.config import load_config, load_dotenv, section
 from podcast_skill.embeddings import DEFAULT_API_KEY_ENV, OpenAIEmbedder
 from podcast_skill.paths import ShowPaths, artifacts_dir
-from podcast_skill.server.feedback import Sender, resend_sender_from_env
+from podcast_skill.server.feedback import Sender, sender_from_env
 from podcast_skill.server.store import Conversation, Store, build_store
 
 DEFAULTS: dict[str, Any] = {
@@ -246,7 +246,7 @@ def create_app(config: Optional[dict[str, Any]] = None, *, asker: Optional[Asker
             podcast_url = podcast_url or show.get("spotify_show_url")
         print(f"Loaded {db_file.name}: {len(asker.index.rows)} chunks; {asker.coverage}", file=sys.stderr)
     store = store or build_store(os.environ.get("DATABASE_URL"))
-    send_feedback = feedback or resend_sender_from_env()
+    send_feedback = feedback or sender_from_env()
     s["feedback_enabled"] = send_feedback is not None
     salt = os.environ.get("IP_HASH_SALT") or "podcast-agent"
     def today() -> dt.date:
