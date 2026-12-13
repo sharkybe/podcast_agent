@@ -1,7 +1,8 @@
 """Embedding providers for the index step.
 
 An embedder turns texts into L2-normalized float32 vectors, so a dot product is the cosine
-similarity. Only OpenAI is implemented; another provider only has to follow `Embedder`.
+similarity. OpenAI is what the index uses; Gemini (free tier) is there to compare against it
+(`scripts/embedding_eval.py`). Another provider only has to follow `Embedder`.
 """
 from __future__ import annotations
 
@@ -71,6 +72,82 @@ class OpenAIEmbedder:
         for start in range(0, len(texts), self.batch_size):
             response = client.embeddings.create(input=list(texts[start:start + self.batch_size]), **kwargs)
             vectors.extend(item.embedding for item in sorted(response.data, key=lambda item: item.index))
+        return normalize(np.array(vectors, dtype=np.float32))
+
+
+GEMINI_DEFAULT_MODEL = "gemini-embedding-2"
+GEMINI_API_KEY_ENV = "GEMINI_API_KEY"
+# gemini-embedding-2 takes the task as a text prefix (no task_type); see the Gemini embeddings docs.
+GEMINI_PREFIX = {"query": "task: search result | query: {}", "document": "title: none | text: {}"}
+GEMINI_TASK_TYPE = {"query": "RETRIEVAL_QUERY", "document": "RETRIEVAL_DOCUMENT"}   # gemini-embedding-001
+
+
+class GeminiEmbedder:
+    """Gemini embeddings through `google-genai` (free tier with an AI Studio key).
+
+    Retrieval is asymmetric: build one embedder with role="query" for questions and one with
+    role="document" for chunks. Each text is sent as its own `Content`, because plain strings in
+    one request are merged into a single embedding by gemini-embedding-2.
+    """
+
+    def __init__(
+        self,
+        model: str = GEMINI_DEFAULT_MODEL,
+        dimensions: Optional[int] = None,
+        role: str = "document",
+        api_key_env: str = GEMINI_API_KEY_ENV,
+        batch_size: int = 100,
+        client: Any = None,
+    ):
+        if role not in GEMINI_PREFIX:
+            raise ValueError(f"role must be one of {sorted(GEMINI_PREFIX)}, not {role!r}")
+        self.model = model
+        self.dimensions = dimensions
+        self.role = role
+        self.batch_size = batch_size
+        self._api_key_env = api_key_env
+        self._client = client
+
+    def _get_client(self):
+        if self._client is None:
+            api_key = os.environ.get(self._api_key_env)
+            if not api_key:
+                raise RuntimeError(
+                    f"Environment variable {self._api_key_env} is not set. Get a free key at "
+                    f"https://aistudio.google.com/apikey and put {self._api_key_env}=... in .env"
+                )
+            from google import genai
+
+            self._client = genai.Client(api_key=api_key)
+        return self._client
+
+    def _uses_prefix(self) -> bool:
+        return not self.model.startswith("gemini-embedding-001")
+
+    def embed(self, texts: Sequence[str]) -> np.ndarray:
+        if not texts:
+            return np.zeros((0, 0), dtype=np.float32)
+        from google.genai import types
+
+        config: dict[str, Any] = {}
+        if self.dimensions:
+            config["output_dimensionality"] = self.dimensions
+        if self._uses_prefix():
+            texts = [GEMINI_PREFIX[self.role].format(text) for text in texts]
+        else:
+            config["task_type"] = GEMINI_TASK_TYPE[self.role]
+        client = self._get_client()
+        vectors: list[list[float]] = []
+        for start in range(0, len(texts), self.batch_size):
+            batch = texts[start:start + self.batch_size]
+            response = client.models.embed_content(
+                model=self.model,
+                contents=[types.Content(parts=[types.Part.from_text(text=text)]) for text in batch],
+                config=types.EmbedContentConfig(**config) if config else None,
+            )
+            if len(response.embeddings) != len(batch):
+                raise RuntimeError(f"Gemini returned {len(response.embeddings)} embeddings for {len(batch)} texts")
+            vectors.extend(item.values for item in response.embeddings)
         return normalize(np.array(vectors, dtype=np.float32))
 
 

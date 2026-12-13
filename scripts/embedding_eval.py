@@ -1,0 +1,222 @@
+"""Compare embedding models for retrieval on the chunks already in the show's index.
+
+Every model searches the exact same chunks: the ones stored in the OpenAI index (400/80 tokens).
+The OpenAI side reuses the stored chunk vectors, so only the eval questions are embedded with
+OpenAI (and only with --with-openai, since that spends OpenAI credits). The Gemini side embeds every
+chunk and question with the free tier, caching each batch on disk so a run that hits the rate limit
+can be resumed. Smaller sizes are made by keeping the first N values and renormalising (both models
+are trained for that: OpenAI's `dimensions` and Gemini's `output_dimensionality` do the same).
+
+Metrics and the "chunk contains the answer" rule are the ones in `chunk_eval.py`.
+
+Usage:
+    PYTHONPATH=src .venv/bin/python scripts/embedding_eval.py \\
+        --show-dir artifacts/<show> --questions eval/questions_he.jsonl \\
+        --out artifacts/_embedding_experiment [--with-openai]
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import re
+import sqlite3
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from chunk_eval import evaluate, summarize  # noqa: E402
+
+from podcast_skill import episodes_csv as csvstore  # noqa: E402
+from podcast_skill.chunking import tiktoken_counter  # noqa: E402
+from podcast_skill.config import load_config, load_dotenv, section  # noqa: E402
+from podcast_skill.embeddings import GeminiEmbedder, OpenAIEmbedder, normalize  # noqa: E402
+
+OPENAI_MODEL = "text-embedding-3-large"
+
+
+def truncate(vectors: np.ndarray, dims: int) -> np.ndarray:
+    return normalize(vectors[:, :dims]) if dims < vectors.shape[1] else vectors
+
+
+def load_index(db_file: Path) -> tuple[dict, list[dict], np.ndarray]:
+    conn = sqlite3.connect(f"file:{db_file}?mode=ro", uri=True)
+    meta = dict(conn.execute("SELECT key, value FROM meta"))
+    rows, vectors = [], []
+    for ep, t0, t1, text, blob in conn.execute(
+            "SELECT episode_id, t_start, t_end, text, embedding FROM chunks ORDER BY id"):
+        rows.append({"file": str(ep), "t_start": t0, "t_end": t1, "text": text})
+        vectors.append(np.frombuffer(blob, dtype=np.float32))
+    conn.close()
+    return meta, rows, np.vstack(vectors)
+
+
+def pick_index(index_dir: Path) -> Path:
+    """The full-size OpenAI index (the largest file), not the compact copy."""
+    files = sorted(index_dir.glob(f"{OPENAI_MODEL}*.db"), key=lambda p: p.stat().st_size, reverse=True)
+    if not files:
+        raise SystemExit(f"No {OPENAI_MODEL} index in {index_dir}")
+    return files[0]
+
+
+def simplify(title: str) -> str:
+    return re.sub(r"[^\w]+", " ", title).strip().lower()
+
+
+def map_questions(questions: list[dict], episodes_file: Path) -> list[dict]:
+    """Point each question at the live episode id, by episode title (file names changed in the relink)."""
+    by_title = {}
+    for e in csvstore.read_episodes(episodes_file):
+        by_title.setdefault(e.title, e.id)
+        by_title.setdefault(simplify(e.title), e.id)
+    mapped, missing = [], []
+    for q in questions:
+        ep = by_title.get(q["episode_title"]) or by_title.get(simplify(q["episode_title"]))
+        if ep is None:
+            missing.append(q["episode_title"])
+        mapped.append({**q, "transcript": str(ep)})
+    if missing:
+        raise SystemExit(f"Episode titles not found in {episodes_file}: {sorted(set(missing))}")
+    return mapped
+
+
+def embed_cached(embedder, texts: list[str], cache_dir: Path, batch: int, pause: float) -> np.ndarray:
+    """Embed in batches, one .npy per batch, waiting and retrying on rate limits; resumes from the cache."""
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    parts = []
+    n_batches = (len(texts) + batch - 1) // batch
+    for b in range(n_batches):
+        file = cache_dir / f"{b:05d}.npy"
+        chunk = texts[b * batch:(b + 1) * batch]
+        if file.exists():
+            part = np.load(file)
+            if len(part) == len(chunk):
+                parts.append(part)
+                continue
+        for attempt in range(12):
+            try:
+                part = embedder.embed(chunk)
+                break
+            except Exception as error:   # google.genai.errors.ClientError 429 / ServerError 5xx
+                text = str(error)
+                if not any(code in text for code in ("429", "RESOURCE_EXHAUSTED", "500", "503", "UNAVAILABLE")) \
+                        or attempt == 11:
+                    raise
+                wait = min(300, 10 * 2 ** attempt)
+                print(f"  batch {b + 1}/{n_batches}: {text[:120]} ... waiting {wait}s", flush=True)
+                time.sleep(wait)
+        np.save(file, part)
+        parts.append(part)
+        if (b + 1) % 10 == 0 or b + 1 == n_batches:
+            print(f"  {b + 1}/{n_batches} batches", flush=True)
+        if pause:
+            time.sleep(pause)
+    return np.vstack(parts)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--show-dir", required=True, help="artifacts/<show> (episodes.csv and index/)")
+    parser.add_argument("--index", help="OpenAI index file (default: the largest one in <show-dir>/index)")
+    parser.add_argument("--questions", required=True, help="Eval set, JSON lines")
+    parser.add_argument("--out", required=True, help="Folder for the embedding cache and results")
+    parser.add_argument("--gemini-model", default="gemini-embedding-2")
+    parser.add_argument("--dims", default="3072,1536,768,512", help="Vector sizes to score, comma-separated")
+    parser.add_argument("--batch", type=int, default=50, help="Texts per Gemini request (keep it fixed when resuming)")
+    parser.add_argument("--pause", type=float, default=0.0, help="Seconds to wait between Gemini requests")
+    parser.add_argument("--with-openai", action="store_true",
+                        help="Embed the questions with OpenAI (spends credits; about 2k tokens)")
+    args = parser.parse_args()
+
+    load_dotenv()
+    cfg = section(load_config(), "index")
+    show = Path(args.show_dir)
+    out = Path(args.out)
+    (out / "cache").mkdir(parents=True, exist_ok=True)
+    db_file = Path(args.index) if args.index else pick_index(show / "index")
+    meta, rows, openai_matrix = load_index(db_file)
+    count = tiktoken_counter()
+    for r in rows:
+        r["tokens"] = count(r["text"])
+    questions = map_questions(
+        [json.loads(line) for line in Path(args.questions).read_text(encoding="utf-8").splitlines() if line.strip()],
+        show / "episodes.csv")
+    gold_eps = {q["transcript"] for q in questions}
+    missing = gold_eps - {r["file"] for r in rows}
+    if missing:
+        raise SystemExit(f"Episodes with questions are not in the index: {sorted(missing)}")
+    print(f"{db_file.name}: {len(rows):,} chunks, {openai_matrix.shape[1]} dims, "
+          f"{sum(r['tokens'] for r in rows):,} tokens; {len(questions)} questions")
+    dims = [int(d) for d in args.dims.split(",")]
+    qtexts = [q["question"] for q in questions]
+
+    models: dict[str, tuple[np.ndarray, np.ndarray, dict]] = {}
+
+    qcache = out / "cache" / f"questions-{OPENAI_MODEL}-{openai_matrix.shape[1]}.npy"
+    if qcache.exists():
+        models["openai"] = (openai_matrix, np.load(qcache), {})
+    elif args.with_openai:
+        stored_dims = int(meta.get("dimensions") or 0) or None
+        embedder = OpenAIEmbedder(model=OPENAI_MODEL, dimensions=stored_dims,
+                                  api_key_env=cfg.get("api_key_env") or "OPENAI_API_KEY")
+        print(f"Embedding {len(qtexts)} questions with {OPENAI_MODEL} ({sum(count(t) for t in qtexts):,} tokens)")
+        qvecs = embedder.embed(qtexts)
+        np.save(qcache, qvecs)
+        models["openai"] = (openai_matrix, qvecs, {})
+    else:
+        print("Skipping OpenAI: no cached question vectors and no --with-openai")
+
+    gdoc = GeminiEmbedder(model=args.gemini_model, role="document", batch_size=args.batch)
+    gq = GeminiEmbedder(model=args.gemini_model, role="query", batch_size=args.batch)
+    print(f"Embedding {len(rows):,} chunks with {args.gemini_model} (resumes from {out / 'cache'})")
+    started = time.time()
+    gmatrix = embed_cached(gdoc, [r["text"] for r in rows], out / "cache" / f"{args.gemini_model}-chunks", args.batch, args.pause)
+    gqvecs = embed_cached(gq, qtexts, out / "cache" / f"{args.gemini_model}-questions", args.batch, 0)
+    gsec = round(time.time() - started, 1)
+    latencies = []
+    for text in qtexts[:10]:   # one question per request, as the server embeds it
+        t0 = time.time()
+        try:
+            gq.embed([text])
+            latencies.append(time.time() - t0)
+        except Exception as error:
+            print(f"  latency probe failed: {str(error)[:120]}")
+            break
+    models["gemini"] = (gmatrix, gqvecs, {"embed_seconds": gsec,
+                                          "query_latency_ms": round(1000 * float(np.median(latencies))) if latencies else None})
+
+    summary, per_question = [], []
+    for name, (matrix, qvecs, extra) in models.items():
+        for d in dims:
+            if d > matrix.shape[1]:
+                continue
+            label = f"{OPENAI_MODEL if name == 'openai' else args.gemini_model} @{d}d"
+            results = evaluate(rows, truncate(matrix, d), questions, truncate(qvecs, d))
+            entry = {"model": label, "dims": d, "index_mb": round(len(rows) * d * 4 / 1e6, 1),
+                     **summarize(results), **extra}
+            for kind in sorted({r["kind"] for r in results if r["kind"]}):
+                sub = summarize([r for r in results if r["kind"] == kind])
+                entry[f"{kind}_episode@1"] = sub["episode@1"]
+                entry[f"{kind}_passage@5"] = sub["passage@5"]
+            summary.append(entry)
+            per_question += [{"model": label, **{k: v for k, v in r.items() if k != "budget_hit"},
+                              **{f"budget{b}": v for b, v in r["budget_hit"].items()}} for r in results]
+            print(json.dumps(entry, ensure_ascii=False))
+
+    run_meta = {"index": db_file.name, "chunks": len(rows), "questions": len(questions),
+                "chunk_tokens": sum(r["tokens"] for r in rows)}
+    (out / "results.json").write_text(json.dumps({"meta": run_meta, "configs": summary}, indent=2, ensure_ascii=False),
+                                      encoding="utf-8")
+    with (out / "per_question.csv").open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(per_question[0]))
+        writer.writeheader()
+        writer.writerows(per_question)
+    print(f"Wrote {out / 'results.json'} and {out / 'per_question.csv'}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
