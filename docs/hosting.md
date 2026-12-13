@@ -3,26 +3,32 @@
 The `ask` pipeline behind a small HTTP API and one web page, on Render's free plan, with counters in
 Render's free Postgres.
 
-## The page (phase 4)
+## The page (phase 4, chat layout)
 
 `GET /` serves `src/podcast_skill/server/static/index.html`: one right-to-left page with a light
-and dark theme and no build step or outside scripts. It has:
+and dark theme and no build step or outside scripts. It looks like a chat with the podcast host:
 
-- a question box (Enter sends, Shift+Enter is a new line) with a character counter and
-  "questions left today: 7 of 10";
-- the answer, with each `[n]` marker linking to its reference: episode, title, date, time and a
-  Spotify link. No transcript text;
-- one follow-up box under each answer, which closes once used;
+- a header with the show title and the host's name (`server.host_name`, or the feed's author from
+  `show.json` when that is null);
+- an opening message from the host: "Hi, I'm <host>, I have a podcast called <show>. How can I
+  help?", followed by a small note: answers are written automatically by Gemini from automatic
+  transcripts, questions go to OpenAI and Google and Google's free tier may use them, the number of
+  searchable episodes, and a link to the skill for Claude Pro users (`server.skill_url`);
+- a message box pinned to the bottom (Enter sends, Shift+Enter is a new line) with a character
+  counter and "questions left today: 7 of 10";
+- every question is a new, independent search: no history is sent and the page offers no
+  follow-ups (the follow-up endpoint stays in the API, unused by the page). Questions and answers
+  stack in the chat so people can keep asking;
+- each answer is a host message with `[n]` markers linking to its sources (episode, title, date,
+  time and a Spotify link; no transcript text) and a copy button that copies the answer and its
+  sources as plain text;
 - a notice instead of an answer when Gemini is busy or the daily budget is used up, with the most
   relevant episodes;
-- a "the server is waking up, this can take up to a minute" message when a request takes more
-  than 8 seconds (Render's free plan sleeps when idle);
-- a footer: answers are written automatically by Gemini from automatic transcripts, questions go
-  to OpenAI and Google and Google's free tier may use them, the number of searchable episodes,
-  and a link to the skill for Claude Pro users (`server.skill_url`).
+- a typing indicator, and "the server is waking up, this can take up to a minute" when a request
+  takes more than 8 seconds (Render's free plan sleeps when idle).
 
-The show title, limits and coverage are filled in by the server. Answer text is inserted as text,
-never as HTML.
+The show title, host name, limits and coverage are filled in by the server. Answer text is
+inserted as text, never as HTML.
 
 ## API
 

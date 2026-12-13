@@ -219,3 +219,18 @@ def test_server_picks_the_compact_index_and_its_dimensions(config, show, tmp_pat
     assert find_index_file(ShowPaths.at(show.root).root, None) == small
     embedder = embedder_for_index(config, small)
     assert embedder.dimensions == 4
+
+
+def test_home_greets_as_the_host(setup):
+    make, *_ = setup
+    page = make(host_name='עינת "x" <b>').get("/").text
+    assert "עינת &quot;x&quot; &lt;b&gt;" in page and "<b>" not in page
+    assert "/follow-up" not in page                  # every question is a new search
+
+
+def test_home_without_a_host_name(config, show):  # noqa: F811
+    embedder = FakeEmbedder()
+    index_show(config, show, embedder=embedder, count_tokens=words)
+    asker = Asker(config, show, embedder=embedder, llm=FakeLLM())
+    page = TestClient(create_app(config, asker=asker, store=MemoryStore(), show_title="Show")).get("/").text
+    assert "{{" not in page and 'id="host-line"></div>' in page

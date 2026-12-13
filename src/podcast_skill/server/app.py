@@ -4,7 +4,7 @@
     POST /api/ask/{id}/follow-up     {"question": "..."}  -> the one follow-up to that answer
     GET  /api/limits                 -> what is left today for this browser
     GET  /health                     -> for Render's health check
-    GET  /                           -> the question page (phase 4, static/index.html)
+    GET  /                           -> the chat page (static/index.html); it no longer offers follow-ups
 
 Limits (all per day, reset at midnight Israel time, settings in config.yaml `server:`):
 - a user (random id in a cookie) gets `questions_per_day` questions, each with
@@ -61,6 +61,7 @@ DEFAULTS: dict[str, Any] = {
     "cookie_name": "pa_uid",
     "keep_days": 3,                   # counters and follow-up history are dropped after this
     "skill_url": "https://github.com/sharkybe/podcast_agent#readme",   # for Claude Pro users
+    "host_name": None,                # who greets on the page; null = the feed's author (show.json)
 }
 
 NO_ANSWER = "(no answer was given)"
@@ -189,12 +190,15 @@ def _public(result: AskResult) -> dict[str, Any]:
 PAGE_TEMPLATE = Path(__file__).with_name("static") / "index.html"
 
 
-def render_home(show_title: str, settings: dict[str, Any], coverage: str) -> str:
-    """The question page (phase 4): one static file with a few values filled in."""
+def render_home(show_title: str, settings: dict[str, Any], coverage: str, host_name: str = "") -> str:
+    """The chat page: one static file with a few values filled in."""
     import html
 
+    host = (host_name or "").strip()
     values = {
         "TITLE": html.escape(show_title),
+        "HOST": html.escape(host),
+        "HOST_INITIAL": html.escape(host[:1] or show_title[:1] or "?"),
         "MAX_CHARS": str(int(settings["max_question_chars"])),
         "PER_DAY": str(int(settings["questions_per_day"])),
         "COVERAGE": html.escape(coverage),
@@ -211,7 +215,7 @@ def render_home(show_title: str, settings: dict[str, Any], coverage: str) -> str
 
 def create_app(config: Optional[dict[str, Any]] = None, *, asker: Optional[Asker] = None,
                store: Optional[Store] = None, now: Optional[Callable[[], dt.datetime]] = None,
-               show_title: Optional[str] = None) -> FastAPI:
+               show_title: Optional[str] = None, host_name: Optional[str] = None) -> FastAPI:
     """Build the app. Tests pass their own asker, store and clock; uvicorn calls it with none
     (`uvicorn --factory podcast_skill.server.app:create_app`)."""
     if config is None:
@@ -226,10 +230,12 @@ def create_app(config: Optional[dict[str, Any]] = None, *, asker: Optional[Asker
         db_file = find_index_file(data_dir, s["index_file"])
         paths = ShowPaths.at(data_dir)
         asker = Asker(config, paths, embedder=embedder_for_index(config, db_file), index_file=db_file)
-        if show_title is None and paths.show_json.exists():
+        if paths.show_json.exists():
             import json
 
-            show_title = json.loads(paths.show_json.read_text(encoding="utf-8")).get("title")
+            show = json.loads(paths.show_json.read_text(encoding="utf-8"))
+            show_title = show_title or show.get("title")
+            host_name = host_name or show.get("author")
         print(f"Loaded {db_file.name}: {len(asker.index.rows)} chunks; {asker.coverage}", file=sys.stderr)
     store = store or build_store(os.environ.get("DATABASE_URL"))
     salt = os.environ.get("IP_HASH_SALT") or "podcast-agent"
@@ -292,7 +298,7 @@ def create_app(config: Optional[dict[str, Any]] = None, *, asker: Optional[Asker
     def health() -> dict[str, Any]:
         return {"status": "ok", "chunks": len(asker.index.rows), "coverage": asker.coverage}
 
-    home_page = render_home(show_title or "Podcast", s, asker.coverage)
+    home_page = render_home(show_title or "Podcast", s, asker.coverage, s["host_name"] or host_name or "")
 
     @app.get("/", response_class=HTMLResponse)
     def home() -> HTMLResponse:

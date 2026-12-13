@@ -69,6 +69,7 @@ server:                             # hosted answer API (`serve`, Render): limit
   cookie_name: pa_uid
   keep_days: 3                      # counters and follow-up history kept this long
   skill_url: https://github.com/sharkybe/podcast_agent#readme   # "use the skill" link for Claude Pro users
+  host_name: עינת נתן               # who greets visitors on the chat page; null = the feed's author (show.json)
 
 display:
   fix_rtl: true                     # reorder Hebrew for terminals without right-to-left support (VS Code); terminal only, never JSON/files
