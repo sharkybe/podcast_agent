@@ -54,6 +54,7 @@ ask:                                # free answer path (`ask`), no Claude needed
   fallback_episodes: 5              # episodes listed when the model is unavailable
   expand_thinking_budget: null      # token budget for thinking in the query step (null = model default)
   answer_max_tokens: 4096           # includes Gemini's thinking tokens
+  persona: null                     # answer as a virtual Einat Natan bot: [persona/einat_style.md]
 
 server:                             # hosted answer API (`serve`, Render): limits reset at midnight Israel time
   data_dir: null                    # show folder (episodes.csv, show.json, index/); env PODCAST_DATA_DIR wins; null = the only show in artifacts/
