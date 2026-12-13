@@ -54,6 +54,35 @@ def load_index(db_file: Path) -> tuple[dict, list[dict], np.ndarray]:
     return meta, rows, np.vstack(vectors)
 
 
+def save_index(source: Path, vectors: np.ndarray, model: str, dims: int) -> Path:
+    """Write an index file for `model` next to `source`, with the same chunks and the given vectors.
+
+    Same schema and chunk ids as the OpenAI index, so `ask`/`serve` can load it as is. Full size is
+    written as <model>.db, smaller sizes as <model>-<dims>d.db (the names `ShowPaths.index_file` uses).
+    """
+    full = dims >= vectors.shape[1]
+    dst = source.with_name(f"{model}.db" if full else f"{model}-{dims}d.db")
+    tmp = dst.with_name(dst.name + ".tmp")
+    tmp.unlink(missing_ok=True)
+    src = sqlite3.connect(f"file:{source}?mode=ro", uri=True)
+    out = sqlite3.connect(tmp)
+    out.executescript("".join(r[0] + ";\n" for r in src.execute(
+        "SELECT sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'")))
+    out.executemany("INSERT INTO meta VALUES (?, ?)", [("model", model), ("dimensions", "" if full else str(dims))])
+    out.executemany("INSERT INTO indexed_episodes VALUES (?,?,?)", src.execute("SELECT * FROM indexed_episodes"))
+    matrix = truncate(vectors, dims)
+    chunks = src.execute("SELECT id, episode_id, chunk_index, t_start, t_end, text FROM chunks ORDER BY id")
+    out.executemany("INSERT INTO chunks VALUES (?,?,?,?,?,?,?)",
+                    ((*row, matrix[i].astype(np.float32).tobytes()) for i, row in enumerate(chunks)))
+    out.commit()
+    out.execute("VACUUM")
+    out.close()
+    src.close()
+    tmp.replace(dst)
+    print(f"Wrote {dst} ({len(matrix):,} chunks, {matrix.shape[1]} dims, {dst.stat().st_size / 1e6:.0f} MB)")
+    return dst
+
+
 def pick_index(index_dir: Path) -> Path:
     """The full-size OpenAI index (the largest file), not the compact copy."""
     files = sorted(index_dir.glob(f"{OPENAI_MODEL}*.db"), key=lambda p: p.stat().st_size, reverse=True)
@@ -129,6 +158,8 @@ def main() -> int:
     parser.add_argument("--pause", type=float, default=0.0, help="Seconds to wait between Gemini requests")
     parser.add_argument("--with-openai", action="store_true",
                         help="Embed the questions with OpenAI (spends credits; about 2k tokens)")
+    parser.add_argument("--save-index", default="",
+                        help="Also write Gemini index files next to the OpenAI one at these sizes, e.g. 3072,768")
     args = parser.parse_args()
 
     load_dotenv()
@@ -187,6 +218,9 @@ def main() -> int:
             break
     models["gemini"] = (gmatrix, gqvecs, {"embed_seconds": gsec,
                                           "query_latency_ms": round(1000 * float(np.median(latencies))) if latencies else None})
+
+    for d in [int(x) for x in args.save_index.split(",") if x.strip()]:
+        save_index(db_file, gmatrix, args.gemini_model, d)
 
     summary, per_question = [], []
     for name, (matrix, qvecs, extra) in models.items():
