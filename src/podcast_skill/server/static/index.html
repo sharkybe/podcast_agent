@@ -80,6 +80,19 @@ button.send:disabled { opacity:.5; cursor:default; }
 .count.over { color:var(--err-fg); }
 .left { margin-inline-start:auto; }
 
+.linkish { font:inherit; background:none; border:0; padding:0; color:var(--accent); cursor:pointer;
+           text-decoration:underline; text-underline-offset:2px; }
+#feedback-open { flex-basis:100%; text-align:start; }
+dialog { width:min(92vw, 480px); border:1px solid var(--line); border-radius:16px; padding:18px 20px;
+         background:var(--bg); color:var(--fg); }
+dialog::backdrop { background:rgba(0,0,0,.45); }
+dialog h2 { font-size:1.1rem; margin:0 0 4px; }
+dialog form { display:block; }
+.fb-hint { color:var(--muted); font-size:.85rem; margin:0 0 10px; }
+dialog textarea { width:100%; min-height:120px; max-height:none; resize:vertical; border-radius:12px; }
+.fb-actions { display:flex; gap:16px; align-items:center; margin-top:10px; }
+#feedback-status .notice { margin-top:8px; }
+.notice.ok { background:var(--card); color:var(--fg); }
 .sysnote { color:var(--muted); font-size:.78rem; line-height:1.5; text-align:center; max-width:560px;
            margin:0 auto; padding:2px 8px; }
 .sysnote p { margin:.3em 0; }
@@ -122,10 +135,24 @@ button.send:disabled { opacity:.5; cursor:default; }
       <span>כל שאלה היא חיפוש חדש, בלי הקשר לשאלות הקודמות.</span>
       <span class="count" id="count">0/{{MAX_CHARS}}</span>
       <span class="left" id="left"></span>
+      <button type="button" class="linkish" id="feedback-open" hidden>השאירו משוב אנונימי</button>
     </div>
   </div>
 </div>
 
+
+<dialog id="feedback" aria-labelledby="feedback-title">
+  <form id="feedback-form" method="dialog" autocomplete="off">
+    <h2 id="feedback-title">משוב אנונימי</h2>
+    <p class="fb-hint">מה עבד, מה לא, מה הייתם רוצים? המשוב נשלח בלי שם, כתובת או כל פרט מזהה.</p>
+    <textarea id="feedback-text" maxlength="{{MAX_FEEDBACK}}" rows="5" aria-label="המשוב שלכם" placeholder="כתבו כאן…"></textarea>
+    <div id="feedback-status" role="status" aria-live="polite"></div>
+    <div class="fb-actions">
+      <button type="submit" class="send" id="feedback-send" value="send">שליחה</button>
+      <button type="button" class="linkish" id="feedback-cancel">ביטול</button>
+    </div>
+  </form>
+</dialog>
 
 <script>
 (() => {
@@ -366,6 +393,44 @@ button.send:disabled { opacity:.5; cursor:default; }
     bubble.parentElement.scrollIntoView({ behavior: "smooth", block: "start" });
     qBox.focus();
   });
+
+  // Anonymous feedback: a dialog with a text box, emailed to the site owner by the server
+  if ("{{FEEDBACK}}" && window.HTMLDialogElement) {
+    const dlg = $("feedback"), fbText = $("feedback-text"), fbSend = $("feedback-send"), fbStatus = $("feedback-status");
+    const FB_ERRORS = {
+      empty_feedback: "כתבו משהו קודם.",
+      feedback_too_long: "המשוב ארוך מדי.",
+      feedback_limit: "נשלחו כבר הרבה משובים מכאן היום. תודה! אפשר לנסות שוב מחר.",
+    };
+    $("feedback-open").hidden = false;
+    $("feedback-open").addEventListener("click", () => {
+      fbStatus.replaceChildren(); fbSend.disabled = false; dlg.showModal(); fbText.focus();
+    });
+    $("feedback-cancel").addEventListener("click", () => dlg.close());
+    $("feedback-form").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const text = fbText.value.trim();
+      if (!text) { fbStatus.replaceChildren(el("div", { class: "notice err" }, FB_ERRORS.empty_feedback)); return; }
+      fbSend.disabled = true;
+      fbStatus.replaceChildren(el("span", { class: "typing" }, el("i"), el("i"), el("i")));
+      let ok = false, data = {};
+      try {
+        const res = await fetch("/api/feedback", { method: "POST", headers: { "Content-Type": "application/json" },
+                                                   credentials: "same-origin", body: JSON.stringify({ text }) });
+        ok = res.ok;
+        data = await res.json().catch(() => ({}));
+      } catch (e) { data = { error: "network" }; }
+      if (ok) {
+        fbText.value = "";
+        fbStatus.replaceChildren(el("div", { class: "notice ok" }, "תודה! המשוב נשלח."));
+        setTimeout(() => dlg.close(), 1500);
+      } else {
+        fbSend.disabled = false;
+        fbStatus.replaceChildren(el("div", { class: "notice err" },
+          FB_ERRORS[data.error] || MESSAGES[data.error] || "המשוב לא נשלח. נסו שוב בעוד רגע."));
+      }
+    });
+  }
 
   fetch("/api/limits", { credentials: "same-origin" })
     .then((r) => r.json())

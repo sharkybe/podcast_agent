@@ -2,6 +2,7 @@
 
     POST /api/ask                    {"question": "..."}  -> answer + references + what is left today
     POST /api/ask/{id}/follow-up     {"question": "..."}  -> the one follow-up to that answer
+    POST /api/feedback               {"text": "..."}      -> anonymous feedback, emailed to the owner
     GET  /api/limits                 -> what is left today for this browser
     GET  /health                     -> for Render's health check
     GET  /                           -> the chat page (static/index.html); it no longer offers follow-ups
@@ -43,6 +44,7 @@ from podcast_skill.ask import AskResult, Asker, Turn
 from podcast_skill.config import load_config, load_dotenv, section
 from podcast_skill.embeddings import DEFAULT_API_KEY_ENV, OpenAIEmbedder
 from podcast_skill.paths import ShowPaths, artifacts_dir
+from podcast_skill.server.feedback import Sender, resend_sender_from_env
 from podcast_skill.server.store import Conversation, Store, build_store
 
 DEFAULTS: dict[str, Any] = {
@@ -59,6 +61,8 @@ DEFAULTS: dict[str, Any] = {
     "keep_days": 3,                   # counters and follow-up history are dropped after this
     "skill_url": "https://github.com/sharkybe/podcast_agent#readme",   # for Claude Pro users
     "host_name": None,                # who greets on the page; null = the feed's author (show.json)
+    "feedback_per_day": 5,            # anonymous feedback messages per IP address
+    "max_feedback_chars": 2000,
     "podcast_url": None,              # link on the show name in the greeting; null = show.json spotify_show_url
 }
 
@@ -160,6 +164,10 @@ class QuestionIn(BaseModel):
     question: str
 
 
+class FeedbackIn(BaseModel):
+    text: str
+
+
 @dataclass
 class Identity:
     user: str
@@ -194,6 +202,8 @@ def render_home(show_title: str, settings: dict[str, Any], coverage: str, host_n
         "TITLE": html.escape(show_title),
         "HOST": html.escape(host),
         "PODCAST_URL": html.escape(url, quote=True),
+        "FEEDBACK": "1" if settings.get("feedback_enabled") else "",
+        "MAX_FEEDBACK": str(int(settings["max_feedback_chars"])),
         "HOST_INITIAL": html.escape(host[:1] or show_title[:1] or "?"),
         "MAX_CHARS": str(int(settings["max_question_chars"])),
         "PER_DAY": str(int(settings["questions_per_day"])),
@@ -212,7 +222,7 @@ def render_home(show_title: str, settings: dict[str, Any], coverage: str, host_n
 def create_app(config: Optional[dict[str, Any]] = None, *, asker: Optional[Asker] = None,
                store: Optional[Store] = None, now: Optional[Callable[[], dt.datetime]] = None,
                show_title: Optional[str] = None, host_name: Optional[str] = None,
-               podcast_url: Optional[str] = None) -> FastAPI:
+               podcast_url: Optional[str] = None, feedback: Optional[Sender] = None) -> FastAPI:
     """Build the app. Tests pass their own asker, store and clock; uvicorn calls it with none
     (`uvicorn --factory podcast_skill.server.app:create_app`)."""
     if config is None:
@@ -236,6 +246,8 @@ def create_app(config: Optional[dict[str, Any]] = None, *, asker: Optional[Asker
             podcast_url = podcast_url or show.get("spotify_show_url")
         print(f"Loaded {db_file.name}: {len(asker.index.rows)} chunks; {asker.coverage}", file=sys.stderr)
     store = store or build_store(os.environ.get("DATABASE_URL"))
+    send_feedback = feedback or resend_sender_from_env()
+    s["feedback_enabled"] = send_feedback is not None
     salt = os.environ.get("IP_HASH_SALT") or "podcast-agent"
     def today() -> dt.date:
         return clock().astimezone(tz).date()
@@ -299,6 +311,29 @@ def create_app(config: Optional[dict[str, Any]] = None, *, asker: Optional[Asker
     def home() -> HTMLResponse:
         return HTMLResponse(home_page, headers={"X-Content-Type-Options": "nosniff",
                                                 "Referrer-Policy": "no-referrer"})
+
+    @app.post("/api/feedback")
+    def feedback_post(body: FeedbackIn, request: Request) -> Response:
+        if send_feedback is None:
+            return _error(404, "feedback_off", "Feedback is not set up.")
+        text = body.text.strip()
+        if not text:
+            return _error(400, "empty_feedback", "The feedback is empty.")
+        if len(text) > int(s["max_feedback_chars"]):
+            return _error(400, "feedback_too_long", f"Feedback can be up to {s['max_feedback_chars']} characters.")
+        day = today()
+        who = ip_key(client_ip(request, bool(s["trust_proxy"])), salt)
+        counter = [("feedback", who, int(s["feedback_per_day"]))]
+        if not store.take(day, counter):
+            return _error(429, "feedback_limit", "Too much feedback from here today.")
+        when = clock().astimezone(tz).strftime("%Y-%m-%d %H:%M")
+        try:
+            send_feedback(f"Anonymous feedback: {show_title or 'Podcast'}", f"{text}\n\n--\nSent from the chat page, {when}")
+        except Exception as exc:
+            store.give_back(day, counter)
+            print(f"feedback failed: {exc!r}", file=sys.stderr)
+            return _error(503, "unavailable", "The feedback could not be sent right now.")
+        return JSONResponse({"ok": True})
 
     @app.get("/api/limits")
     def limits(request: Request) -> Response:

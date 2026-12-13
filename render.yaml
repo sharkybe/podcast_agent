@@ -25,6 +25,10 @@ services:
         sync: false
       - key: GEMINI_API_KEY           # free-tier key from Google AI Studio
         sync: false
+      - key: RESEND_API_KEY           # anonymous feedback is emailed through Resend (Render's free plan blocks SMTP)
+        sync: false
+      - key: FEEDBACK_TO              # the address that gets the feedback; without both, the page shows no feedback link
+        sync: false
       - key: IP_HASH_SALT             # IPs are stored only as salted hashes
         generateValue: true
       - key: DATABASE_URL

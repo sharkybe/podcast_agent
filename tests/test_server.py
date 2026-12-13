@@ -37,9 +37,9 @@ def setup(config, show):  # noqa: F811
     asker = Asker(config, show, embedder=embedder, llm=llm)
     store, clock = MemoryStore(), Clock()
 
-    def make(**server):
+    def make(feedback=None, **server):
         config["server"].update(server)
-        return TestClient(create_app(config, asker=asker, store=store, now=clock))
+        return TestClient(create_app(config, asker=asker, store=store, now=clock, feedback=feedback))
 
     return make, llm, store, clock
 
@@ -232,3 +232,41 @@ def test_home_links_the_podcast_only_over_http(setup):
     make, *_ = setup
     assert 'data-url="https://open.spotify.com/show/abc"' in make(podcast_url="https://open.spotify.com/show/abc").get("/").text
     assert 'data-url=""' in make(podcast_url="javascript:alert(1)").get("/").text
+
+
+def test_feedback_is_emailed_without_identifying_details(setup):
+    make, *_ = setup
+    sent = []
+    client = make(feedback=lambda subject, text: sent.append((subject, text)), feedback_per_day=2)
+    page = client.get("/").text
+    assert 'id="feedback-open"' in page and 'if ("1" &&' in page
+    r = client.post("/api/feedback", json={"text": "  great site  "}, headers={"X-Forwarded-For": "9.9.9.9"})
+    assert r.status_code == 200 and r.json() == {"ok": True}
+    assert sent[0][1].startswith("great site") and "9.9.9.9" not in sent[0][1]
+    assert client.post("/api/feedback", json={"text": " "}).json()["error"] == "empty_feedback"
+    assert client.post("/api/feedback", json={"text": "x" * 2001}).json()["error"] == "feedback_too_long"
+    client.post("/api/feedback", json={"text": "two"}, headers={"X-Forwarded-For": "9.9.9.9"})
+    r = client.post("/api/feedback", json={"text": "three"}, headers={"X-Forwarded-For": "9.9.9.9"})
+    assert r.status_code == 429 and len(sent) == 2
+
+
+def test_failed_feedback_does_not_count(setup):
+    make, *_ = setup
+    sent = []
+
+    def flaky(subject, text):
+        if not sent:
+            sent.append("tried")
+            raise RuntimeError("resend down")
+        sent.append(text)
+
+    client = make(feedback=flaky, feedback_per_day=1)
+    assert client.post("/api/feedback", json={"text": "hi"}).status_code == 503
+    assert client.post("/api/feedback", json={"text": "hi"}).status_code == 200   # the failure gave it back
+
+
+def test_no_feedback_link_without_a_sender(setup):
+    make, *_ = setup
+    client = make()
+    assert 'if ("" &&' in client.get("/").text
+    assert client.post("/api/feedback", json={"text": "hi"}).status_code == 404

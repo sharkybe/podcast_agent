@@ -25,6 +25,8 @@ and dark theme and no build step or outside scripts. It looks like a chat with t
   sources as plain text;
 - a notice instead of an answer when Gemini is busy or the daily budget is used up, with the most
   relevant episodes;
+- a "leave anonymous feedback" link under the message box that opens a text box; the server
+  emails the text to the owner right away (see "Feedback email" below);
 - a typing indicator, and "the server is waking up, this can take up to a minute" when a request
   takes more than 8 seconds (Render's free plan sleeps when idle).
 
@@ -62,6 +64,24 @@ Set in `config.yaml` under `server:`. All reset at midnight Israel time.
   and neither the question nor the follow-up is counted.
 - Answers are not cached: every question is a new search and a new Gemini call. (An earlier
   `answer_cache` table is dropped when the server starts.)
+
+## Feedback email
+
+Render's free plan blocks outbound SMTP, so `POST /api/feedback` sends mail through
+[Resend](https://resend.com)'s HTTPS API (free tier: 3,000 emails a month, 100 a day).
+
+1. Sign up at resend.com with the address that should get the feedback, and create an API key
+   (permission: sending access).
+2. In Render > Environment set `RESEND_API_KEY` to that key and `FEEDBACK_TO` to that address.
+3. Redeploy. The link appears on the page only when both are set.
+
+Without your own domain in Resend, mail comes from `onboarding@resend.dev` and Resend delivers it
+only to the address the account was opened with. To send from your own domain, verify it in Resend
+and set `FEEDBACK_FROM` (e.g. `Podcast feedback <feedback@your-domain>`).
+
+The email holds only the feedback text and the time: no IP, cookie or browser details. Each IP
+address can send `feedback_per_day` messages (default 5), counted by its salted hash; a message
+that fails to send doesn't count.
 
 ## The data
 
