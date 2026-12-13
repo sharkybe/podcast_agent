@@ -394,8 +394,8 @@ dialog textarea { width:100%; min-height:120px; max-height:none; resize:vertical
     qBox.focus();
   });
 
-  // Anonymous feedback: a dialog with a text box, emailed to the site owner by the server
-  if ("{{FEEDBACK}}" && window.HTMLDialogElement) {
+  // Anonymous feedback: a dialog with a text box; the server keeps the text in its database
+  if (window.HTMLDialogElement) {
     const dlg = $("feedback"), fbText = $("feedback-text"), fbSend = $("feedback-send"), fbStatus = $("feedback-status");
     const FB_ERRORS = {
       empty_feedback: "כתבו משהו קודם.",

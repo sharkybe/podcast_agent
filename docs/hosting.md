@@ -26,7 +26,7 @@ and dark theme and no build step or outside scripts. It looks like a chat with t
 - a notice instead of an answer when Gemini is busy or the daily budget is used up, with the most
   relevant episodes;
 - a "leave anonymous feedback" link under the message box that opens a text box; the server
-  emails the text to the owner right away (see "Feedback" below);
+  saves the text in its database (see "Feedback" below);
 - a typing indicator, and "the server is waking up, this can take up to a minute" when a request
   takes more than 8 seconds (Render's free plan sleeps when idle).
 
@@ -67,31 +67,19 @@ Set in `config.yaml` under `server:`. All reset at midnight Israel time.
 
 ## Feedback
 
-Render's free plan blocks outbound SMTP, so `POST /api/feedback` passes each message on over HTTPS.
-The link appears on the page only when one of these is set up.
+The "leave anonymous feedback" link opens a text box. `POST /api/feedback` saves the text and the
+time in the `feedback` table, and nothing else: no IP, cookie or browser details. Each IP address
+can send `feedback_per_day` messages (default 5), counted by its salted hash. Feedback is never
+deleted by the daily cleanup.
 
-**Google Sheet + Gmail (recommended):** each message becomes a row in a Google Sheet and an email
-to you from your own Gmail.
+To read it, set `FEEDBACK_ADMIN_PASSWORD` in Render > Environment, then open
+`https://<your-service>.onrender.com/admin/feedback`. The browser asks for a user name (anything)
+and that password. The page lists the messages, newest first, with a CSV download
+(`/admin/feedback?format=csv`, opens in Excel with Hebrew intact). Without the variable the page
+answers 404.
 
-1. Create a Google Sheet (e.g. "Podcast feedback"), then Extensions > Apps Script.
-2. Paste [`scripts/feedback_apps_script.gs`](../scripts/feedback_apps_script.gs) and put a long
-   random string in `SECRET`.
-3. Deploy > New deployment > type "Web app", Execute as "Me", Who has access "Anyone". Allow the
-   permissions it asks for (sheet and sending email as you). Copy the web app URL.
-4. In Render > Environment set `FEEDBACK_WEBHOOK_URL` to that URL and `FEEDBACK_WEBHOOK_SECRET`
-   to the same random string. Redeploy.
-
-After editing the script, deploy again with Manage deployments > edit > New version, so the URL
-stays the same.
-
-**Resend:** sign up at [resend.com](https://resend.com) with the address that should get the
-feedback, create an API key, and set `RESEND_API_KEY` and `FEEDBACK_TO` in Render. Without your own
-domain, mail comes from `onboarding@resend.dev` and goes only to the Resend account's address
-(`FEEDBACK_FROM` changes the sender once a domain is verified). Used only when no webhook is set.
-
-What is sent holds only the feedback text and the time: no IP, cookie or browser details. Each IP
-address can send `feedback_per_day` messages (default 5), counted by its salted hash; a message
-that fails to send doesn't count.
+Render's free Postgres expires 30 days after it is created, and the feedback goes with it, so
+download the CSV before then.
 
 ## The data
 

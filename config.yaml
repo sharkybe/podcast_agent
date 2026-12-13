@@ -69,7 +69,7 @@ server:                             # hosted answer API (`serve`, Render): limit
   keep_days: 3                      # counters and follow-up history kept this long
   skill_url: https://github.com/sharkybe/podcast_agent#readme   # "use the skill" link for Claude Pro users
   host_name: עינת נתן               # who greets visitors on the chat page; null = the feed's author (show.json)
-  feedback_per_day: 5               # anonymous feedback messages per IP address (sent on to FEEDBACK_WEBHOOK_URL or Resend; docs/hosting.md)
+  feedback_per_day: 5               # anonymous feedback messages per IP address (saved in the database; read at /admin/feedback)
   max_feedback_chars: 2000
   podcast_url: null                 # link on the show name in the greeting; null = the Spotify show page from show.json
 

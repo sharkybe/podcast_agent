@@ -22,7 +22,7 @@ def store(request):
         return MemoryStore()
     psycopg = pytest.importorskip("psycopg")
     with psycopg.connect(request.param, autocommit=True) as conn:
-        conn.execute("DROP TABLE IF EXISTS usage, conversations, answer_cache")
+        conn.execute("DROP TABLE IF EXISTS usage, conversations, answer_cache, feedback")
     from podcast_skill.server.store import PostgresStore
 
     return PostgresStore(request.param)
@@ -65,3 +65,10 @@ def test_cleanup(store):
     store.cleanup(DAY + dt.timedelta(days=1))
     assert store.count(DAY, "user", "u") == 0
     assert store.get_conversation("old") is None
+
+
+def test_feedback_is_kept_newest_first(store):
+    store.add_feedback("first")
+    store.add_feedback("שני")
+    store.cleanup(DAY + dt.timedelta(days=365))
+    assert [text for _, text in store.list_feedback()] == ["שני", "first"]

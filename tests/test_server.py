@@ -37,9 +37,9 @@ def setup(config, show):  # noqa: F811
     asker = Asker(config, show, embedder=embedder, llm=llm)
     store, clock = MemoryStore(), Clock()
 
-    def make(feedback=None, **server):
+    def make(**server):
         config["server"].update(server)
-        return TestClient(create_app(config, asker=asker, store=store, now=clock, feedback=feedback))
+        return TestClient(create_app(config, asker=asker, store=store, now=clock))
 
     return make, llm, store, clock
 
@@ -234,39 +234,41 @@ def test_home_links_the_podcast_only_over_http(setup):
     assert 'data-url=""' in make(podcast_url="javascript:alert(1)").get("/").text
 
 
-def test_feedback_is_emailed_without_identifying_details(setup):
-    make, *_ = setup
-    sent = []
-    client = make(feedback=lambda subject, text: sent.append((subject, text)), feedback_per_day=2)
-    page = client.get("/").text
-    assert 'id="feedback-open"' in page and 'if ("1" &&' in page
+def test_feedback_is_saved_without_identifying_details(setup):
+    make, _, store, _ = setup
+    client = make(feedback_per_day=2)
+    assert 'id="feedback-open"' in client.get("/").text
     r = client.post("/api/feedback", json={"text": "  great site  "}, headers={"X-Forwarded-For": "9.9.9.9"})
     assert r.status_code == 200 and r.json() == {"ok": True}
-    assert sent[0][1].startswith("great site") and "9.9.9.9" not in sent[0][1]
+    assert [text for _, text in store.list_feedback()] == ["great site"]
     assert client.post("/api/feedback", json={"text": " "}).json()["error"] == "empty_feedback"
     assert client.post("/api/feedback", json={"text": "x" * 2001}).json()["error"] == "feedback_too_long"
     client.post("/api/feedback", json={"text": "two"}, headers={"X-Forwarded-For": "9.9.9.9"})
     r = client.post("/api/feedback", json={"text": "three"}, headers={"X-Forwarded-For": "9.9.9.9"})
-    assert r.status_code == 429 and len(sent) == 2
+    assert r.status_code == 429 and len(store.list_feedback()) == 2
 
 
-def test_failed_feedback_does_not_count(setup):
-    make, *_ = setup
-    sent = []
-
-    def flaky(subject, text):
-        if not sent:
-            sent.append("tried")
-            raise RuntimeError("resend down")
-        sent.append(text)
-
-    client = make(feedback=flaky, feedback_per_day=1)
+def test_failed_save_does_not_count(setup):
+    make, _, store, _ = setup
+    client = make(feedback_per_day=1)
+    real = store.add_feedback
+    store.add_feedback = lambda text: (_ for _ in ()).throw(RuntimeError("db down"))
     assert client.post("/api/feedback", json={"text": "hi"}).status_code == 503
+    store.add_feedback = real
     assert client.post("/api/feedback", json={"text": "hi"}).status_code == 200   # the failure gave it back
 
 
-def test_no_feedback_link_without_a_sender(setup):
-    make, *_ = setup
+def test_admin_feedback_page_needs_the_password(setup, monkeypatch):
+    make, _, store, _ = setup
     client = make()
-    assert 'if ("" &&' in client.get("/").text
-    assert client.post("/api/feedback", json={"text": "hi"}).status_code == 404
+    assert client.get("/admin/feedback").status_code == 404          # off without a password
+    monkeypatch.setenv("FEEDBACK_ADMIN_PASSWORD", "pw")
+    store.add_feedback('<script>"x"</script>')
+    store.add_feedback("שלום")
+    assert client.get("/admin/feedback").status_code == 401
+    assert client.get("/admin/feedback", auth=("me", "wrong")).status_code == 401
+    page = client.get("/admin/feedback", auth=("anyone", "pw"))
+    assert page.status_code == 200 and "<script>" not in page.text and "&lt;script&gt;" in page.text
+    assert page.text.index("שלום") < page.text.index("&lt;script&gt;")   # newest first
+    csv_text = client.get("/admin/feedback?format=csv", auth=("anyone", "pw")).text
+    assert csv_text.startswith("\ufefftime,feedback") and "שלום" in csv_text

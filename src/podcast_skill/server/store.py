@@ -1,4 +1,4 @@
-"""Counters and conversations for the hosted service.
+"""Counters, conversations and anonymous feedback for the hosted service.
 
 Two implementations with the same methods:
 
@@ -52,6 +52,14 @@ class Store(Protocol):
 
     def give_back_follow_up(self, conv_id: str) -> None: ...
 
+    def add_feedback(self, text: str) -> None:
+        """Keep one anonymous feedback message (only the text and the time). Never cleaned up."""
+        ...
+
+    def list_feedback(self) -> list[tuple[dt.datetime, str]]:
+        """All feedback, newest first."""
+        ...
+
     def cleanup(self, before: dt.date) -> None:
         """Drop counters and conversations older than `before`."""
         ...
@@ -62,6 +70,7 @@ class MemoryStore:
         self._lock = threading.Lock()
         self._counts: dict[tuple[dt.date, str, str], int] = {}
         self._conversations: dict[str, tuple[Conversation, dt.date]] = {}
+        self._feedback: list[tuple[dt.datetime, str]] = []
 
     def take(self, day, counters):
         with self._lock:
@@ -103,6 +112,13 @@ class MemoryStore:
             if entry and entry[0].follow_ups > 0:
                 entry[0].follow_ups -= 1
 
+    def add_feedback(self, text):
+        with self._lock:
+            self._feedback.append((dt.datetime.now(dt.timezone.utc), text))
+
+    def list_feedback(self):
+        return list(reversed(self._feedback))
+
     def cleanup(self, before):
         with self._lock:
             self._counts = {k: v for k, v in self._counts.items() if k[0] >= before}
@@ -127,6 +143,11 @@ CREATE TABLE IF NOT EXISTS conversations (
 );
 -- answers used to be cached here; removed, along with every question and answer it held
 DROP TABLE IF EXISTS answer_cache;
+CREATE TABLE IF NOT EXISTS feedback (
+    id bigserial PRIMARY KEY,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    text text NOT NULL
+);
 """
 
 
@@ -202,6 +223,15 @@ class PostgresStore:
         with self._connect() as conn:
             conn.execute("UPDATE conversations SET follow_ups = follow_ups - 1 WHERE id = %s AND follow_ups > 0",
                          (conv_id,))
+
+    def add_feedback(self, text):
+        with self._connect() as conn:
+            conn.execute("INSERT INTO feedback (text) VALUES (%s)", (text,))
+
+    def list_feedback(self):
+        with self._connect() as conn:
+            rows = conn.execute("SELECT created_at, text FROM feedback ORDER BY id DESC").fetchall()
+        return [(row[0], row[1]) for row in rows]
 
     def cleanup(self, before):
         with self._connect() as conn:
