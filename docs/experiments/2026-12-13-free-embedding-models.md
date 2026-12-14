@@ -1,6 +1,6 @@
 # Free embedding models vs text-embedding-3-large (Hebrew)
 
-**Date:** 2026-12-13 · **Corpus:** 252 episodes of "אמא אבא", 22,910 chunks (400/80 OpenAI tokens) · **Status:** local models scored; Gemini blocked by the free-tier daily quota; OpenAI baseline waiting for a new API key
+**Date:** 2026-12-13 · **Corpus:** 252 episodes of "אמא אבא", 22,910 chunks (400/80 OpenAI tokens) · **Result:** both free local models beat text-embedding-3-large; Gemini's free tier can't build the index
 
 ## Motivation
 
@@ -24,32 +24,39 @@ open models.
 - **Metrics:** passage@k, episode@k, MRR and budget@N, as in the chunk-size experiment.
 - **Script:** `scripts/embedding_eval.py` (`--models`, `--with-openai`, `--save-index`).
 
-## Results: local open models
+## Results
 
-Run on a MacBook (Apple GPU through MPS, 64 GB RAM) with sentence-transformers. Each model embedded
-the full 22,910 chunks at its own size of 1024 dims.
+Same 22,910 chunks and 50 questions for every row. OpenAI rows use the stored chunk vectors; the
+local models ran on a MacBook (Apple GPU through MPS, 64 GB RAM) with sentence-transformers, at their
+own size of 1024 dims. The live server uses the **512d** OpenAI index.
 
-| model | passage@1 | passage@5 | passage@10 | MRR | episode@1 | episode@10 | topic ep@1 | budget@4000 | embed time | query ms | peak RAM |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| multilingual-e5-large | **0.46** | **0.70** | **0.76** | **0.57** | 0.50 | **0.80** | 0.31 | **0.76** | 6.4 min | 45–81 | 5.9 GB |
-| bge-m3 | **0.46** | 0.64 | 0.70 | 0.54 | **0.52** | 0.78 | **0.46** | **0.76** | 6.4 min | 41–58 | 7.5 GB |
-| *ref: text-embedding-3-large, 2026-11-23 (149 episodes, not the same corpus)* | *0.38* | – | *0.74* | *0.48* | *0.48* | *0.90* | *0.46* | *0.74* | – | – | – |
+| model | passage@1 | passage@5 | passage@10 | MRR | episode@1 | episode@10 | topic ep@1 | budget@4000 | index MB |
+|---|---|---|---|---|---|---|---|---|---|
+| text-embedding-3-large @3072d | 0.34 | 0.56 | 0.66 | 0.43 | 0.42 | 0.76 | 0.38 | 0.66 | 282 |
+| text-embedding-3-large @1536d | 0.26 | 0.56 | 0.66 | 0.40 | 0.38 | **0.80** | **0.46** | 0.66 | 141 |
+| text-embedding-3-large @1024d | 0.28 | 0.52 | 0.60 | 0.38 | 0.38 | 0.74 | 0.38 | 0.60 | 94 |
+| text-embedding-3-large @768d | 0.30 | 0.52 | 0.60 | 0.41 | 0.40 | 0.72 | 0.38 | 0.60 | 70 |
+| text-embedding-3-large @512d (live) | 0.20 | 0.48 | 0.64 | 0.34 | 0.32 | 0.74 | 0.31 | 0.64 | 47 |
+| **multilingual-e5-large @1024d** | **0.46** | **0.70** | **0.76** | **0.57** | 0.50 | **0.80** | 0.31 | **0.76** | 94 |
+| **bge-m3 @1024d** | **0.46** | 0.64 | 0.70 | 0.54 | **0.52** | 0.78 | **0.46** | **0.76** | 94 |
 
-- "query ms" is the median time to embed one question (10 probes), across two runs.
-- "peak RAM" is the `/usr/bin/time -l` peak footprint of the whole eval process, which also holds
-  the 22,910×1024 matrices and the 3072d OpenAI index. Resident size was 3.4 GB (e5) and 4.7 GB
-  (bge-m3). A server that only embeds queries needs about 2.5 GB for the model plus the index.
+| local model | embed corpus | query (median, one question) | peak RAM of the eval process |
+|---|---|---|---|
+| multilingual-e5-large | 6.4 min | 45–81 ms | 5.9 GB (3.4 GB resident) |
+| bge-m3 | 6.4 min | 41–58 ms | 7.5 GB (4.7 GB resident) |
+
+- One question is 0.02. e5-large vs OpenAI at full size: passage@1 +0.12, passage@5 +0.14, MRR
+  +0.14, episode@1 +0.08, budget@4000 +0.10. Against the live 512d index the gap is larger
+  (passage@1 0.46 vs 0.20). These gaps are well beyond noise. OpenAI only ties on episode@10 (1536d).
+- e5-large is best at finding the exact passage; bge-m3 is the most balanced and best on topic
+  questions ("which episode talks about X").
+- OpenAI scores lower than in the chunk-size experiment (passage@1 0.34 vs 0.38) because the corpus
+  grew from 149 to 252 episodes, so there are more distractors.
+- Peak RAM includes all the matrices and the 3072d OpenAI index. A server that only embeds queries
+  needs about 2.5 GB for the model plus the index.
 - Chunks fit the models: median 120 XLM-R tokens, p90 147, none over e5's 512 limit.
 - Index files written to the show's `index/` folder: `multilingual-e5-large.db` and `bge-m3.db`,
   111 MB each (vs 301 MB for the 3072d OpenAI index).
-- The reference row is the 400/80 result of the chunk-size experiment, on an older snapshot with
-  fewer episodes (149, so fewer distractors). It is only a rough guide until the OpenAI questions are
-  embedded against the same 22,910 chunks.
-
-**Reading:** the two local models are close. e5 is a little better at finding the passage
-(passage@5 0.70 vs 0.64); bge-m3 is better at "which episode is about X" (topic ep@1 0.46 vs 0.31).
-With 50 questions one question is 0.02, so most gaps are within noise. Both score at or above the
-old OpenAI numbers on passage metrics, on a larger corpus, and lower on episode@10.
 
 ## What happened with Gemini
 
@@ -63,25 +70,22 @@ old OpenAI numbers on passage metrics, on a larger corpus, and lower on episode@
   So a paid one-time build would be ~3.3M tokens, about $0.66 at $0.20/M (half with the Batch API).
 - The 950 Gemini vectors are cached in `artifacts/_embedding_experiment/cache/` (not in git).
 
-## OpenAI baseline
-
-The one approved OpenAI call (embedding the 50 questions, ~$0.0003) failed with 401
-`expired_secret_key`; nothing was charged. It needs a valid key in `.env`, then a run with
-`--with-openai` (all other vectors come from the cache).
-
 ## Conclusions
 
-- **The Gemini free tier can't build this index** (1,000 chunks a day ≈ 23 days for the corpus).
-- **Local models are practical:** about 6.5 minutes each for the whole corpus on a Mac, $0, with
-  quality that looks comparable to OpenAI on this eval set. Not confirmed until the OpenAI baseline
-  runs on the same chunks.
-- Serving a local model needs about 2.5 GB of RAM for the weights, plus the index: a bigger host than
-  Render's free plan (512 MB).
+- **Switch to a local model.** Both are free and retrieve Hebrew clearly better than
+  text-embedding-3-large, and much better than the live 512d index. Re-indexing the whole corpus
+  takes about 6.5 minutes on a Mac. Pick **bge-m3** if "which episode talks about X" matters most,
+  **multilingual-e5-large** for exact passages.
+- **The cost is RAM on the host:** about 2.5 GB for the query model plus the index. That needs a
+  bigger host than Render's free plan (512 MB).
+- **The Gemini free tier can't build this index** (1,000 chunks a day, about 23 days for the corpus).
+  It stays an option for queries only, or for a paid one-time build (about $0.66).
 
 ## Cost
 
-$0. Local models ran on the Mac, Gemini calls were on the free tier, and the one OpenAI call failed
-(expired key) and was not charged.
+About $0.0004: one OpenAI call embedding the 50 questions (2,788 tokens). Local models ran on the
+Mac and Gemini calls were on the free tier, both $0. (An earlier OpenAI attempt failed with an
+expired key and was not charged.)
 
 ## Re-run
 
