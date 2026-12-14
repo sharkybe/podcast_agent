@@ -2,9 +2,11 @@
 
     POST /api/ask                    {"question": "..."}  -> answer + references + what is left today
     POST /api/ask/{id}/follow-up     {"question": "..."}  -> the one follow-up to that answer
+    POST /api/feedback               {"text": "..."}      -> anonymous feedback, saved in the database
+    GET  /admin/feedback[?format=csv]                     -> the feedback, behind FEEDBACK_ADMIN_PASSWORD
     GET  /api/limits                 -> what is left today for this browser
     GET  /health                     -> for Render's health check
-    GET  /                           -> the question page (phase 4, static/index.html)
+    GET  /                           -> the chat page (static/index.html); it no longer offers follow-ups
 
 Limits (all per day, reset at midnight Israel time, settings in config.yaml `server:`):
 - a user (random id in a cookie) gets `questions_per_day` questions, each with
@@ -14,8 +16,7 @@ Limits (all per day, reset at midnight Israel time, settings in config.yaml `ser
   tier. Past that, questions still get the list of relevant episodes, without a written answer.
 
 A question whose answer failed (Gemini busy, or the daily budget used up) doesn't count against
-the user. Answers to first questions are cached by normalised question, so a repeated question
-costs no Gemini call.
+the user. Answers are not cached: every question is a new search.
 
 Run locally:  python -m podcast_skill serve        (in-memory counters)
 On Render:    see render.yaml                       (counters in Render's free Postgres)
@@ -31,7 +32,6 @@ import secrets
 import sqlite3
 import sys
 import time
-import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -56,11 +56,14 @@ DEFAULTS: dict[str, Any] = {
     "answers_per_day": 300,           # Gemini answers for the whole service (questions + follow-ups)
     "max_question_chars": 300,
     "timezone": "Asia/Jerusalem",
-    "count_cached": True,             # a cached answer still counts as one of the user's questions
     "trust_proxy": True,              # take the client IP from X-Forwarded-For (Render sets it)
     "cookie_name": "pa_uid",
     "keep_days": 3,                   # counters and follow-up history are dropped after this
     "skill_url": "https://github.com/sharkybe/podcast_agent#readme",   # for Claude Pro users
+    "host_name": None,                # who greets on the page; null = the feed's author (show.json)
+    "feedback_per_day": 5,            # anonymous feedback messages per IP address (kept in the database)
+    "max_feedback_chars": 2000,
+    "podcast_url": None,              # link on the show name in the greeting; null = show.json spotify_show_url
 }
 
 NO_ANSWER = "(no answer was given)"
@@ -137,13 +140,6 @@ def embedder_for_index(config: dict[str, Any], db_file: Path) -> OpenAIEmbedder:
 # ---------------------------------------------------------------- helpers
 
 
-def normalise_question(question: str) -> str:
-    text = unicodedata.normalize("NFKC", question).lower()
-    text = re.sub(r"[֑-ׇ]", "", text)          # Hebrew vowel points and cantillation
-    text = re.sub(r"[^\w\s]", " ", text)
-    return " ".join(text.split())
-
-
 def client_ip(request: Request, trust_proxy: bool) -> str:
     if trust_proxy:
         forwarded = request.headers.get("x-forwarded-for", "")
@@ -168,6 +164,10 @@ class QuestionIn(BaseModel):
     question: str
 
 
+class FeedbackIn(BaseModel):
+    text: str
+
+
 @dataclass
 class Identity:
     user: str
@@ -189,12 +189,21 @@ def _public(result: AskResult) -> dict[str, Any]:
 PAGE_TEMPLATE = Path(__file__).with_name("static") / "index.html"
 
 
-def render_home(show_title: str, settings: dict[str, Any], coverage: str) -> str:
-    """The question page (phase 4): one static file with a few values filled in."""
+def render_home(show_title: str, settings: dict[str, Any], coverage: str, host_name: str = "",
+                podcast_url: str = "") -> str:
+    """The chat page: one static file with a few values filled in."""
     import html
 
+    host = (host_name or "").strip()
+    url = (podcast_url or "").strip()
+    if not re.match(r"https?://", url):
+        url = ""
     values = {
         "TITLE": html.escape(show_title),
+        "HOST": html.escape(host),
+        "PODCAST_URL": html.escape(url, quote=True),
+        "MAX_FEEDBACK": str(int(settings["max_feedback_chars"])),
+        "HOST_INITIAL": html.escape(host[:1] or show_title[:1] or "?"),
         "MAX_CHARS": str(int(settings["max_question_chars"])),
         "PER_DAY": str(int(settings["questions_per_day"])),
         "COVERAGE": html.escape(coverage),
@@ -206,12 +215,49 @@ def render_home(show_title: str, settings: dict[str, Any], coverage: str) -> str
     return page
 
 
+def _basic_auth_ok(header: str, password: str) -> bool:
+    import base64
+
+    if not header.lower().startswith("basic "):
+        return False
+    try:
+        decoded = base64.b64decode(header[6:].strip()).decode("utf-8")
+    except (ValueError, UnicodeDecodeError):
+        return False
+    given = decoded.split(":", 1)[1] if ":" in decoded else ""
+    return secrets.compare_digest(given.encode(), password.encode())
+
+
+def render_feedback_page(show_title: str, rows: list[tuple[str, str]]) -> str:
+    import html
+
+    items = "\n".join(f"<li><time>{html.escape(when)}</time><p>{html.escape(text)}</p></li>" for when, text in rows)
+    return f"""<!doctype html>
+<html lang="he" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex"><title>משוב · {html.escape(show_title)}</title>
+<style>
+:root {{ color-scheme:light dark; }}
+body {{ font:16px/1.6 system-ui,-apple-system,"Segoe UI",Arial,sans-serif; max-width:760px; margin:0 auto; padding:24px 16px; }}
+h1 {{ font-size:1.3rem; margin:0 0 4px; }} .sub {{ opacity:.7; margin:0 0 20px; }}
+ul {{ list-style:none; padding:0; margin:0; }} li {{ border-top:1px solid #8884; padding:12px 0; }}
+time {{ opacity:.65; font-size:.85rem; }} li p {{ margin:4px 0 0; white-space:pre-wrap; overflow-wrap:anywhere; }}
+a {{ color:#3b6fd4; }}
+</style></head><body>
+<h1>משוב אנונימי · {html.escape(show_title)}</h1>
+<p class="sub">{len(rows)} הודעות · <a href="?format=csv">הורדה כ-CSV</a> · מסד הנתונים החינמי של Render נמחק 30 יום אחרי שנוצר, אז כדאי להוריד לפני כן.</p>
+<ul>
+{items or "<li>עדיין אין משוב.</li>"}
+</ul>
+</body></html>"""
+
+
 # ---------------------------------------------------------------- app
 
 
 def create_app(config: Optional[dict[str, Any]] = None, *, asker: Optional[Asker] = None,
                store: Optional[Store] = None, now: Optional[Callable[[], dt.datetime]] = None,
-               show_title: Optional[str] = None) -> FastAPI:
+               show_title: Optional[str] = None, host_name: Optional[str] = None,
+               podcast_url: Optional[str] = None) -> FastAPI:
     """Build the app. Tests pass their own asker, store and clock; uvicorn calls it with none
     (`uvicorn --factory podcast_skill.server.app:create_app`)."""
     if config is None:
@@ -226,17 +272,16 @@ def create_app(config: Optional[dict[str, Any]] = None, *, asker: Optional[Asker
         db_file = find_index_file(data_dir, s["index_file"])
         paths = ShowPaths.at(data_dir)
         asker = Asker(config, paths, embedder=embedder_for_index(config, db_file), index_file=db_file)
-        if show_title is None and paths.show_json.exists():
+        if paths.show_json.exists():
             import json
 
-            show_title = json.loads(paths.show_json.read_text(encoding="utf-8")).get("title")
+            show = json.loads(paths.show_json.read_text(encoding="utf-8"))
+            show_title = show_title or show.get("title")
+            host_name = host_name or show.get("author")
+            podcast_url = podcast_url or show.get("spotify_show_url")
         print(f"Loaded {db_file.name}: {len(asker.index.rows)} chunks; {asker.coverage}", file=sys.stderr)
     store = store or build_store(os.environ.get("DATABASE_URL"))
     salt = os.environ.get("IP_HASH_SALT") or "podcast-agent"
-    index_signature = hashlib.sha256(
-        f"{asker.embedder.model}|{asker.embedder.dimensions}|{len(asker.index.rows)}|{asker.coverage}".encode()
-    ).hexdigest()[:12]
-
     def today() -> dt.date:
         return clock().astimezone(tz).date()
 
@@ -292,12 +337,54 @@ def create_app(config: Optional[dict[str, Any]] = None, *, asker: Optional[Asker
     def health() -> dict[str, Any]:
         return {"status": "ok", "chunks": len(asker.index.rows), "coverage": asker.coverage}
 
-    home_page = render_home(show_title or "Podcast", s, asker.coverage)
+    home_page = render_home(show_title or "Podcast", s, asker.coverage, s["host_name"] or host_name or "",
+                            s["podcast_url"] or podcast_url or "")
 
     @app.get("/", response_class=HTMLResponse)
     def home() -> HTMLResponse:
         return HTMLResponse(home_page, headers={"X-Content-Type-Options": "nosniff",
                                                 "Referrer-Policy": "no-referrer"})
+
+    @app.post("/api/feedback")
+    def feedback_post(body: FeedbackIn, request: Request) -> Response:
+        text = body.text.strip()
+        if not text:
+            return _error(400, "empty_feedback", "The feedback is empty.")
+        if len(text) > int(s["max_feedback_chars"]):
+            return _error(400, "feedback_too_long", f"Feedback can be up to {s['max_feedback_chars']} characters.")
+        day = today()
+        counter = [("feedback", ip_key(client_ip(request, bool(s["trust_proxy"])), salt), int(s["feedback_per_day"]))]
+        if not store.take(day, counter):
+            return _error(429, "feedback_limit", "Too much feedback from here today.")
+        try:
+            store.add_feedback(text)
+        except Exception as exc:
+            store.give_back(day, counter)
+            print(f"feedback failed: {exc!r}", file=sys.stderr)
+            return _error(503, "unavailable", "The feedback could not be saved right now.")
+        return JSONResponse({"ok": True})
+
+    @app.get("/admin/feedback")
+    def feedback_list(request: Request, format: str = "html") -> Response:
+        """The owner's view of the feedback: HTTP Basic auth, any user name, FEEDBACK_ADMIN_PASSWORD."""
+        password = os.environ.get("FEEDBACK_ADMIN_PASSWORD", "")
+        if not password:
+            return _error(404, "not_found", "Not found.")
+        if not _basic_auth_ok(request.headers.get("authorization", ""), password):
+            return Response("Password needed.", status_code=401, headers={"WWW-Authenticate": 'Basic realm="feedback"'})
+        rows = [(when.astimezone(tz).strftime("%Y-%m-%d %H:%M"), text) for when, text in store.list_feedback()]
+        headers = {"Cache-Control": "no-store", "X-Robots-Tag": "noindex"}
+        if format == "csv":
+            import csv
+            import io
+
+            out = io.StringIO()
+            writer = csv.writer(out)
+            writer.writerow(["time", "feedback"])
+            writer.writerows(rows)
+            return Response("\ufeff" + out.getvalue(), media_type="text/csv; charset=utf-8", headers={
+                **headers, "Content-Disposition": f'attachment; filename="feedback-{today().isoformat()}.csv"'})
+        return HTMLResponse(render_feedback_page(show_title or "Podcast", rows), headers=headers)
 
     @app.get("/api/limits")
     def limits(request: Request) -> Response:
@@ -322,20 +409,6 @@ def create_app(config: Optional[dict[str, Any]] = None, *, asker: Optional[Asker
         personal = [("user", who.user, int(s["questions_per_day"])),
                     ("ip", who.ip, int(s["questions_per_ip_per_day"]))]
 
-        cache_key = f"{index_signature}|{normalise_question(question)}"
-        cached = store.cache_get(cache_key)
-        if cached is not None:
-            if s["count_cached"] and not store.take(day, personal):
-                return finish(_error(429, "daily_limit", "No questions left today.", questions_left=0,
-                                     resets_at=resets_at()), who)
-            conv_id = secrets.token_urlsafe(12)
-            store.save_conversation(Conversation(conv_id, who.user, cached["standalone_question"],
-                                                 cached["answer"] or NO_ANSWER, 0), day)
-            return finish(JSONResponse({
-                "id": conv_id, **cached, "question": question, "cached": True, "fallback_reason": None,
-                "questions_left": remaining(who, day), "follow_ups_left": int(s["follow_ups_per_question"]),
-            }), who)
-
         if not store.take(day, personal):
             return finish(_error(429, "daily_limit", "No questions left today.", questions_left=0,
                                  resets_at=resets_at()), who)
@@ -349,14 +422,12 @@ def create_app(config: Optional[dict[str, Any]] = None, *, asker: Optional[Asker
             return finish(_error(503, "unavailable", "The service could not search right now. Try again soon."), who)
         if result.fallback:   # no written answer: the question doesn't count
             store.give_back(day, personal + (budget if use_llm else []))
-        else:
-            store.cache_put(cache_key, _public(result))
 
         conv_id = secrets.token_urlsafe(12)
         store.save_conversation(Conversation(conv_id, who.user, result.standalone_question,
                                              result.answer or NO_ANSWER, 0), day)
         return finish(JSONResponse({
-            "id": conv_id, **_public(result), "cached": False, "fallback_reason": fallback_reason(result, use_llm),
+            "id": conv_id, **_public(result), "fallback_reason": fallback_reason(result, use_llm),
             "questions_left": remaining(who, day), "follow_ups_left": int(s["follow_ups_per_question"]),
         }), who)
 
@@ -389,7 +460,7 @@ def create_app(config: Optional[dict[str, Any]] = None, *, asker: Optional[Asker
         after = store.get_conversation(conv_id)
         used = after.follow_ups if after else limit
         return finish(JSONResponse({
-            "id": conv_id, **_public(result), "cached": False, "fallback_reason": fallback_reason(result, use_llm),
+            "id": conv_id, **_public(result), "fallback_reason": fallback_reason(result, use_llm),
             "questions_left": remaining(who, day), "follow_ups_left": max(0, limit - used),
         }), who)
 

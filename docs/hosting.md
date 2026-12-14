@@ -3,32 +3,41 @@
 The `ask` pipeline behind a small HTTP API and one web page, on Render's free plan, with counters in
 Render's free Postgres.
 
-## The page (phase 4)
+## The page (phase 4, chat layout)
 
 `GET /` serves `src/podcast_skill/server/static/index.html`: one right-to-left page with a light
-and dark theme and no build step or outside scripts. It has:
+and dark theme and no build step or outside scripts. It looks like a chat with the podcast host:
 
-- a question box (Enter sends, Shift+Enter is a new line) with a character counter and
-  "questions left today: 7 of 10";
-- the answer, with each `[n]` marker linking to its reference: episode, title, date, time and a
-  Spotify link. No transcript text;
-- one follow-up box under each answer, which closes once used;
+- a header with the show title and the host's name (`server.host_name`, or the feed's author from
+  `show.json` when that is null);
+- an opening message: "Hi, this is <host>'s virtual bot. You probably know my podcast <show>
+  (linked to `server.podcast_url`, or the Spotify show page from `show.json`). This chat is for
+  asking me about anything that came up in the episodes...", followed by a small note: answers are written automatically by Gemini from automatic
+  transcripts, questions go to OpenAI and Google and Google's free tier may use them, the number of
+  searchable episodes, and a link to the skill for Claude Pro users (`server.skill_url`);
+- a message box pinned to the bottom (Enter sends, Shift+Enter is a new line) with a character
+  counter and "questions left today: 7 of 10";
+- every question is a new, independent search: no history is sent and the page offers no
+  follow-ups (the follow-up endpoint stays in the API, unused by the page). Questions and answers
+  stack in the chat so people can keep asking;
+- each answer is a host message with `[n]` markers linking to its sources (episode, title, date,
+  time and a Spotify link; no transcript text) and a copy button that copies the answer and its
+  sources as plain text;
 - a notice instead of an answer when Gemini is busy or the daily budget is used up, with the most
   relevant episodes;
-- a "the server is waking up, this can take up to a minute" message when a request takes more
-  than 8 seconds (Render's free plan sleeps when idle);
-- a footer: answers are written automatically by Gemini from automatic transcripts, questions go
-  to OpenAI and Google and Google's free tier may use them, the number of searchable episodes,
-  and a link to the skill for Claude Pro users (`server.skill_url`).
+- a "leave anonymous feedback" link under the message box that opens a text box; the server
+  saves the text in its database (see "Feedback" below);
+- a typing indicator, and "the server is waking up, this can take up to a minute" when a request
+  takes more than 8 seconds (Render's free plan sleeps when idle).
 
-The show title, limits and coverage are filled in by the server. Answer text is inserted as text,
-never as HTML.
+The show title, host name, limits and coverage are filled in by the server. Answer text is
+inserted as text, never as HTML.
 
 ## API
 
 | Method and path | Body | Returns |
 | --- | --- | --- |
-| `POST /api/ask` | `{"question": "..."}` | `id`, `answer` (null on fallback), `references`, `fallback`, `fallback_reason`, `cached`, `questions_left`, `follow_ups_left`, `coverage` |
+| `POST /api/ask` | `{"question": "..."}` | `id`, `answer` (null on fallback), `references`, `fallback`, `fallback_reason`, `questions_left`, `follow_ups_left`, `coverage` |
 | `POST /api/ask/{id}/follow-up` | `{"question": "..."}` | the same fields, for the one follow-up |
 | `GET /api/limits` | | `questions_left`, `questions_per_day`, `follow_ups_per_question`, `max_question_chars`, `resets_at` |
 | `GET /health` | | `{"status": "ok", ...}` for Render's health check |
@@ -53,8 +62,24 @@ Set in `config.yaml` under `server:`. All reset at midnight Israel time.
 - Questions up to 300 characters.
 - When Gemini fails (busy, rate limit), the result lists episodes (`fallback_reason: llm_unavailable`)
   and neither the question nor the follow-up is counted.
-- Answers to first questions are cached by normalised question, so a repeated question costs no
-  Gemini call. It still counts as one of the user's questions (`count_cached: true`).
+- Answers are not cached: every question is a new search and a new Gemini call. (An earlier
+  `answer_cache` table is dropped when the server starts.)
+
+## Feedback
+
+The "leave anonymous feedback" link opens a text box. `POST /api/feedback` saves the text and the
+time in the `feedback` table, and nothing else: no IP, cookie or browser details. Each IP address
+can send `feedback_per_day` messages (default 5), counted by its salted hash. Feedback is never
+deleted by the daily cleanup.
+
+To read it, set `FEEDBACK_ADMIN_PASSWORD` in Render > Environment, then open
+`https://<your-service>.onrender.com/admin/feedback`. The browser asks for a user name (anything)
+and that password. The page lists the messages, newest first, with a CSV download
+(`/admin/feedback?format=csv`, opens in Excel with Hebrew intact). Without the variable the page
+answers 404.
+
+Render's free Postgres expires 30 days after it is created, and the feedback goes with it, so
+download the CSV before then.
 
 ## The data
 

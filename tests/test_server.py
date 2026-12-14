@@ -11,7 +11,6 @@ from podcast_skill.index import index_show  # noqa: E402
 from podcast_skill.paths import ShowPaths  # noqa: E402
 from podcast_skill.server.app import (  # noqa: E402
     create_app, embedder_for_index, find_data_dir, find_index_file, ip_key,
-    normalise_question,
 )
 from podcast_skill.server.store import MemoryStore  # noqa: E402
 
@@ -58,7 +57,7 @@ def test_ask_returns_answer_references_and_sets_cookie(setup):
     assert data["answer"] == "They talk about food [1]."
     assert data["references"][0]["episode_id"] == 1
     assert data["questions_left"] == 2 and data["follow_ups_left"] == 1
-    assert data["fallback"] is False and data["cached"] is False
+    assert data["fallback"] is False
     assert "error" not in data
     assert "food food food" not in r.text          # never transcript text
     assert "pa_uid" in r.cookies
@@ -134,18 +133,13 @@ def test_global_budget_gives_episode_list_without_calling_the_llm(setup):
     assert data["questions_left"] == 2               # and it didn't count
 
 
-def test_repeated_question_is_cached(setup):
+def test_repeated_question_is_a_new_search(setup):
     make, llm, *_ = setup
     client = make()
     ask(client, "What about FOOD?")
     calls = len(llm.prompts)
-    other = make()
-    data = ask(other, "what about food").json()      # another user, same question
-    assert data["cached"] is True and data["answer"] == "They talk about food [1]."
-    assert len(llm.prompts) == calls
-    assert data["questions_left"] == 2               # count_cached: true
-    # and a cached answer can still get its follow-up
-    assert other.post(f"/api/ask/{data['id']}/follow-up", json={"question": "x"}).status_code == 200
+    data = ask(make(), "what about food").json()
+    assert len(llm.prompts) > calls and "cached" not in data
 
 
 def test_question_validation(setup):
@@ -178,9 +172,7 @@ def test_home_escapes_the_show_title(config, show):  # noqa: F811
     assert "<b>" not in page and "&lt;b&gt;" in page
 
 
-def test_normalise_question_and_ip_key():
-    assert normalise_question("  מה  אומרים על אוכל?! ") == normalise_question("מה אומרים על אוכל")
-    assert normalise_question("שָׁלוֹם") == "שלום"
+def test_ip_key():
     assert ip_key("2001:db8:1:2:aaaa::1", "s") == ip_key("2001:db8:1:2:bbbb::9", "s")
     assert ip_key("1.2.3.4", "s") != ip_key("1.2.3.5", "s")
 
@@ -219,3 +211,64 @@ def test_server_picks_the_compact_index_and_its_dimensions(config, show, tmp_pat
     assert find_index_file(ShowPaths.at(show.root).root, None) == small
     embedder = embedder_for_index(config, small)
     assert embedder.dimensions == 4
+
+
+def test_home_greets_as_the_host(setup):
+    make, *_ = setup
+    page = make(host_name='עינת "x" <b>').get("/").text
+    assert "עינת &quot;x&quot; &lt;b&gt;" in page and "<b>" not in page
+    assert "/follow-up" not in page                  # every question is a new search
+
+
+def test_home_without_a_host_name(config, show):  # noqa: F811
+    embedder = FakeEmbedder()
+    index_show(config, show, embedder=embedder, count_tokens=words)
+    asker = Asker(config, show, embedder=embedder, llm=FakeLLM())
+    page = TestClient(create_app(config, asker=asker, store=MemoryStore(), show_title="Show")).get("/").text
+    assert "{{" not in page and 'id="host-line"></div>' in page
+
+
+def test_home_links_the_podcast_only_over_http(setup):
+    make, *_ = setup
+    assert 'data-url="https://open.spotify.com/show/abc"' in make(podcast_url="https://open.spotify.com/show/abc").get("/").text
+    assert 'data-url=""' in make(podcast_url="javascript:alert(1)").get("/").text
+
+
+def test_feedback_is_saved_without_identifying_details(setup):
+    make, _, store, _ = setup
+    client = make(feedback_per_day=2)
+    assert 'id="feedback-open"' in client.get("/").text
+    r = client.post("/api/feedback", json={"text": "  great site  "}, headers={"X-Forwarded-For": "9.9.9.9"})
+    assert r.status_code == 200 and r.json() == {"ok": True}
+    assert [text for _, text in store.list_feedback()] == ["great site"]
+    assert client.post("/api/feedback", json={"text": " "}).json()["error"] == "empty_feedback"
+    assert client.post("/api/feedback", json={"text": "x" * 2001}).json()["error"] == "feedback_too_long"
+    client.post("/api/feedback", json={"text": "two"}, headers={"X-Forwarded-For": "9.9.9.9"})
+    r = client.post("/api/feedback", json={"text": "three"}, headers={"X-Forwarded-For": "9.9.9.9"})
+    assert r.status_code == 429 and len(store.list_feedback()) == 2
+
+
+def test_failed_save_does_not_count(setup):
+    make, _, store, _ = setup
+    client = make(feedback_per_day=1)
+    real = store.add_feedback
+    store.add_feedback = lambda text: (_ for _ in ()).throw(RuntimeError("db down"))
+    assert client.post("/api/feedback", json={"text": "hi"}).status_code == 503
+    store.add_feedback = real
+    assert client.post("/api/feedback", json={"text": "hi"}).status_code == 200   # the failure gave it back
+
+
+def test_admin_feedback_page_needs_the_password(setup, monkeypatch):
+    make, _, store, _ = setup
+    client = make()
+    assert client.get("/admin/feedback").status_code == 404          # off without a password
+    monkeypatch.setenv("FEEDBACK_ADMIN_PASSWORD", "pw")
+    store.add_feedback('<script>"x"</script>')
+    store.add_feedback("שלום")
+    assert client.get("/admin/feedback").status_code == 401
+    assert client.get("/admin/feedback", auth=("me", "wrong")).status_code == 401
+    page = client.get("/admin/feedback", auth=("anyone", "pw"))
+    assert page.status_code == 200 and "<script>" not in page.text and "&lt;script&gt;" in page.text
+    assert page.text.index("שלום") < page.text.index("&lt;script&gt;")   # newest first
+    csv_text = client.get("/admin/feedback?format=csv", auth=("anyone", "pw")).text
+    assert csv_text.startswith("\ufefftime,feedback") and "שלום" in csv_text

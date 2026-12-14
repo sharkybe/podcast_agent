@@ -25,6 +25,8 @@ services:
         sync: false
       - key: GEMINI_API_KEY           # free-tier key from Google AI Studio
         sync: false
+      - key: FEEDBACK_ADMIN_PASSWORD  # password for /admin/feedback (any user name); unset = that page is off
+        sync: false
       - key: IP_HASH_SALT             # IPs are stored only as salted hashes
         generateValue: true
       - key: DATABASE_URL

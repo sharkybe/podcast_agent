@@ -3,98 +3,171 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{{TITLE}} · שאלות ותשובות</title>
+<title>{{TITLE}} · צ׳אט עם הפודקאסט</title>
 <meta name="description" content="שאלו שאלה על הפודקאסט {{TITLE}} וקבלו תשובה עם הפניות לפרקים.">
 <style>
 :root { --bg:#fff; --fg:#1a1a1a; --muted:#666; --line:#ddd; --card:#f5f6f8; --accent:#3b6fd4;
-        --accent-fg:#fff; --warn-bg:#fff6e0; --warn-fg:#6b4d00; --err-bg:#fde8e8; --err-fg:#8a1c1c; }
+        --accent-fg:#fff; --warn-bg:#fff6e0; --warn-fg:#6b4d00; --err-bg:#fde8e8; --err-fg:#8a1c1c;
+        --me-bg:#3b6fd4; --me-fg:#fff; --host-bg:#f1f2f5; }
 @media (prefers-color-scheme: dark) {
   :root { --bg:#16171a; --fg:#e8e8ea; --muted:#9a9aa2; --line:#33353b; --card:#1f2024; --accent:#6c97f0;
-          --accent-fg:#0d1117; --warn-bg:#3a3014; --warn-fg:#f3d58a; --err-bg:#3b1d1d; --err-fg:#f5b5b5; }
+          --accent-fg:#0d1117; --warn-bg:#3a3014; --warn-fg:#f3d58a; --err-bg:#3b1d1d; --err-fg:#f5b5b5;
+          --me-bg:#2f5fc4; --me-fg:#fff; --host-bg:#222429; }
 }
 * { box-sizing:border-box; }
+html, body { margin:0; }
 body { background:var(--bg); color:var(--fg); font:16px/1.6 system-ui,-apple-system,"Segoe UI",Arial,sans-serif;
-       max-width:760px; margin:0 auto; padding:28px 16px 64px; }
-h1 { font-size:1.5rem; margin:0 0 4px; }
-.sub { color:var(--muted); margin:0 0 24px; }
-form { display:flex; flex-direction:column; gap:8px; }
-textarea { width:100%; min-height:5.5em; resize:vertical; font:inherit; color:inherit; background:var(--bg);
-           border:1px solid var(--line); border-radius:10px; padding:10px 12px; }
-textarea:focus { outline:2px solid var(--accent); outline-offset:1px; border-color:transparent; }
-.row { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
-button { font:inherit; font-weight:600; background:var(--accent); color:var(--accent-fg); border:0;
-         border-radius:10px; padding:9px 20px; cursor:pointer; }
-button:disabled { opacity:.5; cursor:default; }
-.hint { color:var(--muted); font-size:.88rem; }
-.count.over { color:var(--err-fg); }
-.left { margin-inline-start:auto; color:var(--muted); font-size:.9rem; }
-.notice { padding:10px 14px; border-radius:8px; margin:12px 0 0; font-size:.95rem; }
-.notice.warn { background:var(--warn-bg); color:var(--warn-fg); }
-.notice.err { background:var(--err-bg); color:var(--err-fg); }
-.thread { margin:28px 0 0; padding-top:20px; border-top:1px solid var(--line); }
-.q { font-weight:600; font-size:1.08rem; margin:0 0 10px; }
-.q.follow { margin-top:22px; }
-.understood { color:var(--muted); font-size:.85rem; margin:-6px 0 10px; }
-.answer { padding:12px 16px; border-inline-start:4px solid var(--accent); background:var(--card); border-radius:6px; }
-.answer p { margin:.45em 0; }
-.answer ul { margin:.45em 0; padding-inline-start:1.3em; }
-.answer li { margin:.35em 0; }
+       min-height:100vh; min-height:100dvh; display:flex; flex-direction:column; }
+#chat { flex:1; width:100%; }
+.wrap { max-width:760px; margin:0 auto; padding:0 16px; }
+
+header.top { position:sticky; top:0; z-index:2; background:var(--bg); border-bottom:1px solid var(--line); }
+header.top .wrap { display:flex; align-items:center; gap:12px; padding-top:12px; padding-bottom:12px; }
+.avatar { flex:none; width:40px; height:40px; border-radius:50%; background:var(--accent); color:var(--accent-fg);
+          display:flex; align-items:center; justify-content:center; font-weight:700; font-size:1.1rem; }
+.avatar.small { width:32px; height:32px; font-size:.95rem; }
+.who { min-width:0; }
+.who h1 { font-size:1.05rem; margin:0; line-height:1.3; }
+.who .status { color:var(--muted); font-size:.85rem; }
+
+#chat { padding-top:20px; padding-bottom:16px; display:flex; flex-direction:column; gap:14px; }
+.msg { display:flex; gap:10px; align-items:flex-end; max-width:100%; }
+.msg.me { justify-content:flex-end; }
+.bubble { padding:10px 14px; border-radius:18px; max-width:min(85%, 620px); overflow-wrap:anywhere; }
+.msg.host .bubble { background:var(--host-bg); border-end-start-radius:6px; }
+.msg.me .bubble { background:var(--me-bg); color:var(--me-fg); border-end-end-radius:6px; white-space:pre-wrap; }
+.msg.host .avatar { margin-bottom:2px; }
+.bubble p { margin:.4em 0; }
+.bubble p:first-child { margin-top:0; }
+.bubble p:last-child { margin-bottom:0; }
+.msg.host .bubble a { color:var(--accent); }
+.bubble ul { margin:.4em 0; padding-inline-start:1.3em; }
+.bubble li { margin:.3em 0; }
 .cite { color:var(--accent); text-decoration:none; font-size:.85em; white-space:nowrap; }
-.refs-title { color:var(--muted); font-size:.85rem; font-weight:600; margin:14px 0 4px; }
-ol.refs, ul.refs { margin:0; padding-inline-start:1.4em; }
-.refs li { margin:.35em 0; }
+.refs-title { color:var(--muted); font-size:.85rem; font-weight:600; margin:12px 0 4px; padding-top:10px;
+              border-top:1px solid var(--line); }
+ol.refs, ul.refs { margin:0; padding-inline-start:1.4em; font-size:.93rem; }
+.refs li { margin:.3em 0; }
 .refs li:target { background:var(--warn-bg); border-radius:4px; }
 .refs a { color:var(--accent); }
-.refs .when { color:var(--muted); font-size:.9rem; }
-.follow-form { margin-top:16px; }
-.follow-form textarea { min-height:3.2em; }
-.spinner { display:inline-block; width:1em; height:1em; border:2px solid var(--line); border-top-color:var(--accent);
-           border-radius:50%; animation:spin .8s linear infinite; vertical-align:-.15em; margin-inline-end:6px; }
-@keyframes spin { to { transform:rotate(360deg); } }
-footer { margin-top:48px; padding-top:16px; border-top:1px solid var(--line); color:var(--muted); font-size:.85rem; }
-footer p { margin:.5em 0; }
-footer a { color:var(--accent); }
-@media (max-width:520px) { body { font-size:15px; padding-top:20px; } .left { margin-inline-start:0; width:100%; } }
+.refs .when { color:var(--muted); font-size:.88rem; }
+.notice { padding:8px 12px; border-radius:8px; font-size:.95rem; }
+.notice.warn { background:var(--warn-bg); color:var(--warn-fg); margin-bottom:8px; }
+.notice.err { background:var(--err-bg); color:var(--err-fg); }
+.tools { display:flex; gap:8px; margin-top:10px; }
+.copy { font:inherit; font-size:.82rem; font-weight:600; background:transparent; color:var(--muted);
+        border:1px solid var(--line); border-radius:999px; padding:3px 12px; cursor:pointer;
+        display:inline-flex; align-items:center; gap:6px; }
+.copy:hover { color:var(--fg); border-color:var(--muted); }
+.copy.done { color:var(--accent); border-color:var(--accent); }
+.copy svg { width:14px; height:14px; }
+.typing { display:inline-flex; gap:4px; align-items:center; padding:4px 0; }
+.typing i { width:7px; height:7px; border-radius:50%; background:var(--muted); opacity:.4; animation:blink 1.2s infinite; }
+.typing i:nth-child(2) { animation-delay:.2s; } .typing i:nth-child(3) { animation-delay:.4s; }
+.typing-note { color:var(--muted); font-size:.85rem; margin-top:4px; }
+@keyframes blink { 50% { opacity:1; } }
+
+.composer { position:sticky; bottom:0; z-index:2; background:var(--bg); border-top:1px solid var(--line); }
+.composer .wrap { padding-top:10px; padding-bottom:10px; }
+form { display:flex; gap:8px; align-items:flex-end; }
+textarea { flex:1; min-height:46px; max-height:160px; resize:none; font:inherit; color:inherit; background:var(--bg);
+           border:1px solid var(--line); border-radius:22px; padding:10px 16px; }
+textarea:focus { outline:2px solid var(--accent); outline-offset:1px; border-color:transparent; }
+button.send { flex:none; font:inherit; font-weight:600; background:var(--accent); color:var(--accent-fg); border:0;
+              border-radius:22px; height:46px; padding:0 20px; cursor:pointer; }
+button.send:disabled { opacity:.5; cursor:default; }
+.meta { display:flex; gap:12px; flex-wrap:wrap; color:var(--muted); font-size:.8rem; margin-top:6px; padding:0 6px; }
+.count.over { color:var(--err-fg); }
+.left { margin-inline-start:auto; }
+
+.linkish { font:inherit; background:none; border:0; padding:0; color:var(--accent); cursor:pointer;
+           text-decoration:underline; text-underline-offset:2px; }
+#feedback-open { flex-basis:100%; text-align:start; }
+dialog { width:min(92vw, 480px); border:1px solid var(--line); border-radius:16px; padding:18px 20px;
+         background:var(--bg); color:var(--fg); }
+dialog::backdrop { background:rgba(0,0,0,.45); }
+dialog h2 { font-size:1.1rem; margin:0 0 4px; }
+dialog form { display:block; }
+.fb-hint { color:var(--muted); font-size:.85rem; margin:0 0 10px; }
+dialog textarea { width:100%; min-height:120px; max-height:none; resize:vertical; border-radius:12px; }
+.fb-actions { display:flex; gap:16px; align-items:center; margin-top:10px; }
+#feedback-status .notice { margin-top:8px; }
+.notice.ok { background:var(--card); color:var(--fg); }
+.sysnote { color:var(--muted); font-size:.78rem; line-height:1.5; text-align:center; max-width:560px;
+           margin:0 auto; padding:2px 8px; }
+.sysnote p { margin:.3em 0; }
+.sysnote a { color:var(--accent); }
+@media (max-width:520px) { body { font-size:15px; } .bubble { max-width:88%; } }
 </style>
 </head>
 <body>
-<h1>{{TITLE}}</h1>
-<p class="sub">שאלו על כל נושא שעלה בפודקאסט, ותקבלו תשובה קצרה עם הפניות לפרקים ולרגע שבו מדברים על זה.</p>
-
-<form id="ask-form" autocomplete="off">
-  <label for="question" class="hint">השאלה שלכם</label>
-  <textarea id="question" name="question" maxlength="{{MAX_CHARS}}" required
-            placeholder="למשל: באילו פרקים מדברים על שינה של תינוקות?"></textarea>
-  <div class="row">
-    <button type="submit" id="ask-btn">שאלו</button>
-    <span class="hint count" id="count">0/{{MAX_CHARS}}</span>
-    <span class="left" id="left"></span>
+<header class="top">
+  <div class="wrap">
+    <div class="avatar" aria-hidden="true">{{HOST_INITIAL}}</div>
+    <div class="who">
+      <h1>{{TITLE}}</h1>
+      <div class="status" id="host-line">{{HOST}}</div>
+    </div>
   </div>
-  <div id="ask-status" role="status" aria-live="polite"></div>
-</form>
+</header>
 
-<div id="threads"></div>
+<main class="wrap" id="chat" aria-live="polite">
+  <div class="msg host">
+    <div class="avatar small" aria-hidden="true">{{HOST_INITIAL}}</div>
+    <div class="bubble" id="greeting" data-url="{{PODCAST_URL}}"></div>
+  </div>
+  <aside class="sysnote">
+    <p>התשובות נכתבות אוטומטית על ידי Gemini מתוך תמלולים אוטומטיים של הפרקים, ולכן עלולות להיות בהן טעויות. כדאי לבדוק בפרק עצמו.</p>
+    <p>השאלות נשלחות ל-OpenAI (לחיפוש) ול-Google (לכתיבת התשובה). בשכבה החינמית Google עשויה להשתמש בהן לשיפור המוצרים שלה, אז אל תכתבו פרטים אישיים.</p>
+    <p id="coverage">{{COVERAGE}}</p>
+    <p>יש לכם Claude Pro? אפשר להתקין את <a href="{{SKILL_URL}}" rel="noopener">הסקיל</a> ולשאול את Claude ישירות, בלי מגבלת שאלות.</p>
+  </aside>
+</main>
 
-<footer>
-  <p>התשובות נכתבות אוטומטית על ידי Gemini מתוך תמלולים אוטומטיים של הפרקים, ולכן עלולות להיות בהן טעויות. כדאי לבדוק בפרק עצמו.</p>
-  <p>השאלות נשלחות ל-OpenAI (לחיפוש) ול-Google (לכתיבת התשובה). בשכבה החינמית Google עשויה להשתמש בהן לשיפור המוצרים שלה, אז אל תכתבו פרטים אישיים.</p>
-  <p id="coverage">{{COVERAGE}}</p>
-  <p>יש לכם Claude Pro? אפשר להתקין את <a href="{{SKILL_URL}}" rel="noopener">הסקיל</a> ולשאול את Claude ישירות, בלי מגבלת שאלות.</p>
-</footer>
+<div class="composer">
+  <div class="wrap">
+    <form id="ask-form" autocomplete="off">
+      <textarea id="question" name="question" rows="1" maxlength="{{MAX_CHARS}}" required aria-label="השאלה שלכם"
+                placeholder="כתבו שאלה…"></textarea>
+      <button type="submit" class="send" id="ask-btn">שליחה</button>
+    </form>
+    <div class="meta">
+      <span>כל שאלה היא חיפוש חדש, בלי הקשר לשאלות הקודמות.</span>
+      <span class="count" id="count">0/{{MAX_CHARS}}</span>
+      <span class="left" id="left"></span>
+      <button type="button" class="linkish" id="feedback-open" hidden>השאירו משוב אנונימי</button>
+    </div>
+  </div>
+</div>
+
+
+<dialog id="feedback" aria-labelledby="feedback-title">
+  <form id="feedback-form" method="dialog" autocomplete="off">
+    <h2 id="feedback-title">משוב אנונימי</h2>
+    <p class="fb-hint">מה עבד, מה לא, מה הייתם רוצים? המשוב נשלח בלי שם, כתובת או כל פרט מזהה.</p>
+    <textarea id="feedback-text" maxlength="{{MAX_FEEDBACK}}" rows="5" aria-label="המשוב שלכם" placeholder="כתבו כאן…"></textarea>
+    <div id="feedback-status" role="status" aria-live="polite"></div>
+    <div class="fb-actions">
+      <button type="submit" class="send" id="feedback-send" value="send">שליחה</button>
+      <button type="button" class="linkish" id="feedback-cancel">ביטול</button>
+    </div>
+  </form>
+</dialog>
 
 <script>
 (() => {
   "use strict";
   const MAX = {{MAX_CHARS}};
   const PER_DAY = {{PER_DAY}};
+  const HOST = document.getElementById("host-line").textContent.trim();
+  const INITIAL = document.querySelector("header .avatar").textContent;
+  const TITLE = document.querySelector("h1").textContent;
   const $ = (id) => document.getElementById(id);
-  const threads = $("threads");
+  const chat = $("chat");
   let refCounter = 0;   // unique ids for reference anchors across all answers on the page
 
   const MESSAGES = {
     daily_limit: "נגמרו השאלות להיום. אפשר לשאול שוב אחרי חצות.",
-    follow_up_used: "כבר שאלתם שאלת המשך על התשובה הזאת. אפשר לשאול שאלה חדשה למעלה.",
-    not_found: "השאלה הזאת כבר לא זמינה לשאלת המשך. אפשר לשאול אותה מחדש למעלה.",
     question_too_long: `השאלה ארוכה מדי. אפשר עד ${MAX} תווים.`,
     empty_question: "כתבו שאלה קודם.",
     unavailable: "החיפוש לא זמין כרגע. נסו שוב בעוד רגע.",
@@ -114,11 +187,23 @@ footer a { color:var(--accent); }
     return node;
   }
 
+  // The opening message from the host
+  const greeting = $("greeting");
+  const podcastUrl = greeting.dataset.url;
+  const showName = podcastUrl ? el("a", { href: podcastUrl, target: "_blank", rel: "noopener" }, TITLE) : TITLE;
+  greeting.append(el("p", {}, "היי,"));
+  if (HOST) {
+    greeting.append(el("p", {}, `כאן הבוטית הווירטואלית של ${HOST}.`, el("br"),
+                       "אתם בטח מכירים את הפודקאסט שלי \u201d", showName, "\u201d."));
+  } else {
+    greeting.append(el("p", {}, "כאן הבוטית הווירטואלית של הפודקאסט \u201d", showName, "\u201d."));
+  }
+  greeting.append(el("p", {}, "הצ׳אט הזה נועד כדי שתוכלו לשאול אותי שאלות בכל נושא שעלה בפרקים, ואני אנסה לענות עם הפניות לפרק ולרגע שבו מדברים על זה. במה אפשר לעזור?"));
+
   function setLeft(n) {
     if (typeof n !== "number") return;
     $("left").textContent = `נשארו ${n} מתוך ${PER_DAY} שאלות להיום`;
     $("ask-btn").disabled = n <= 0;
-    if (n <= 0) $("ask-status").replaceChildren(el("div", { class: "notice err" }, MESSAGES.daily_limit));
   }
 
   // Inline markup from the answer: **bold** and [1] / [1, 2] citation markers. Text is never parsed as HTML.
@@ -147,21 +232,25 @@ footer a { color:var(--accent); }
   }
 
   function renderAnswer(text, refIds) {
-    const box = el("div", { class: "answer" });
+    const frag = document.createDocumentFragment();
     let list = null;
     for (const raw of text.split("\n")) {
       const line = raw.trim();
       if (raw.startsWith("- ")) {
-        if (!list) { list = el("ul"); box.append(list); }
+        if (!list) { list = el("ul"); frag.append(list); }
         list.append(el("li", {}, inline(raw.slice(2).trim(), refIds)));
       } else if (line) {
         list = null;
-        box.append(el("p", {}, inline(line, refIds)));
+        frag.append(el("p", {}, inline(line, refIds)));
       } else {
         list = null;
       }
     }
-    return box;
+    return frag;
+  }
+
+  function refLine(ref) {
+    return `#${ref.episode_id} ${ref.title} · ${ref.pub_date} · בזמן ${ref.time}`;
   }
 
   function renderRefs(data, refIds) {
@@ -176,33 +265,80 @@ footer a { color:var(--accent); }
     return list;
   }
 
-  function renderResult(data) {
-    const frag = document.createDocumentFragment();
-    if (data.standalone_question && data.standalone_question !== data.question) {
-      frag.append(el("div", { class: "understood" }, `הבנו את השאלה כך: ${data.standalone_question}`));
+  // What the copy button puts on the clipboard: the answer as plain text, then the sources.
+  function plainText(data) {
+    const parts = [];
+    if (data.fallback) parts.push(FALLBACK[data.fallback_reason] || FALLBACK.llm_unavailable);
+    else parts.push((data.answer || "").replace(/\*\*(.+?)\*\*/g, "$1").trim());
+    const refs = data.references || [];
+    if (refs.length) {
+      parts.push((data.fallback ? "" : "מקורות:\n") + refs.map((r, i) =>
+        `${data.fallback ? "- " : `${r.number ?? i + 1}. `}${refLine(r)}${r.spotify_url ? "\n   " + r.spotify_url : ""}`).join("\n"));
     }
+    return parts.join("\n\n");
+  }
+
+  async function copyText(text) {
+    try { await navigator.clipboard.writeText(text); return true; } catch (e) { /* older browsers, http */ }
+    const area = el("textarea", { style: "position:fixed;opacity:0;top:0" });
+    area.value = text;
+    document.body.append(area);
+    area.select();
+    let ok = false;
+    try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+    area.remove();
+    return ok;
+  }
+
+  const COPY_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>';
+
+  function copyButton(text) {
+    const btn = el("button", { type: "button", class: "copy", title: "העתקת התשובה" });
+    const label = el("span", {}, "העתקה");
+    btn.innerHTML = COPY_ICON;   // static icon markup only
+    btn.append(label);
+    btn.addEventListener("click", async () => {
+      const ok = await copyText(text);
+      label.textContent = ok ? "הועתק" : "ההעתקה נכשלה";
+      btn.classList.toggle("done", ok);
+      setTimeout(() => { label.textContent = "העתקה"; btn.classList.remove("done"); }, 2000);
+    });
+    return btn;
+  }
+
+  function fillAnswer(bubble, data) {
     const refIds = {};
     for (const ref of data.references || []) refIds[ref.number] = `ref-${++refCounter}`;
+    bubble.replaceChildren();
     if (data.fallback) {
-      frag.append(el("div", { class: "notice warn" }, FALLBACK[data.fallback_reason] || FALLBACK.llm_unavailable));
+      bubble.append(el("div", { class: "notice warn" }, FALLBACK[data.fallback_reason] || FALLBACK.llm_unavailable));
     } else {
-      frag.append(renderAnswer(data.answer || "", refIds));
+      bubble.append(renderAnswer(data.answer || "", refIds));
     }
     if (data.references && data.references.length) {
-      if (!data.fallback) frag.append(el("div", { class: "refs-title" }, "מקורות"));
-      frag.append(renderRefs(data, refIds));
+      if (!data.fallback) bubble.append(el("div", { class: "refs-title" }, "מקורות"));
+      bubble.append(renderRefs(data, refIds));
     }
-    return frag;
+    bubble.append(el("div", { class: "tools" }, copyButton(plainText(data))));
+  }
+
+  function addMessage(kind, ...content) {
+    const bubble = el("div", { class: "bubble" }, ...content);
+    const row = el("div", { class: "msg " + kind });
+    if (kind === "host") row.append(el("div", { class: "avatar small", "aria-hidden": "true" }, INITIAL));
+    row.append(bubble);
+    chat.append(row);
+    row.scrollIntoView({ behavior: "smooth", block: "end" });
+    return bubble;
   }
 
   // Render's free plan sleeps when idle; the first request can take up to a minute.
-  function waiting(statusBox) {
-    statusBox.replaceChildren(el("span", { class: "hint" }, el("span", { class: "spinner" }), "מחפשים בפרקים וכותבים תשובה…"));
+  function typing(bubble) {
+    bubble.replaceChildren(el("span", { class: "typing", "aria-label": "מקלידים" }, el("i"), el("i"), el("i")));
     const slow = setTimeout(() => {
-      statusBox.replaceChildren(el("span", { class: "hint" }, el("span", { class: "spinner" }),
-        "השרת מתעורר משינה, זה יכול לקחת עד דקה. תודה על הסבלנות…"));
+      bubble.append(el("div", { class: "typing-note" }, "השרת מתעורר משינה, זה יכול לקחת עד דקה. תודה על הסבלנות…"));
     }, 8000);
-    return () => { clearTimeout(slow); statusBox.replaceChildren(); };
+    return () => clearTimeout(slow);
   }
 
   async function post(url, question) {
@@ -218,74 +354,83 @@ footer a { color:var(--accent); }
     return { ok: res.ok, data };
   }
 
-  function errorBox(data) {
-    return el("div", { class: "notice err" }, MESSAGES[data.error] || data.message || MESSAGES.unavailable);
-  }
-
-  function followForm(thread, convId) {
-    const form = el("form", { class: "follow-form", autocomplete: "off" });
-    const box = el("textarea", { maxlength: String(MAX), required: "", "aria-label": "שאלת המשך",
-                                 placeholder: "שאלת המשך על התשובה הזאת (אפשר אחת)" });
-    const btn = el("button", { type: "submit" }, "שאלת המשך");
-    const status = el("div", { role: "status", "aria-live": "polite" });
-    form.append(box, el("div", { class: "row" }, btn), status);
-    form.addEventListener("submit", async (ev) => {
-      ev.preventDefault();
-      const question = box.value.trim();
-      if (!question) return;
-      btn.disabled = box.disabled = true;
-      const done = waiting(status);
-      const { ok, data } = await post(`/api/ask/${encodeURIComponent(convId)}/follow-up`, question);
-      done();
-      if (!ok) {
-        status.replaceChildren(errorBox(data));
-        if (data.error === "follow_up_used" || data.error === "not_found") form.querySelector(".row").remove();
-        else btn.disabled = box.disabled = false;
-        return;
-      }
-      setLeft(data.questions_left);
-      const block = el("div", {}, el("div", { class: "q follow" }, question), renderResult(data));
-      thread.insertBefore(block, form);
-      if (data.follow_ups_left > 0) {
-        box.value = ""; btn.disabled = box.disabled = false;
-      } else {
-        form.remove();
-      }
-    });
-    return form;
-  }
-
   const qBox = $("question"), count = $("count");
+  function resize() { qBox.style.height = "auto"; qBox.style.height = Math.min(qBox.scrollHeight + 2, 160) + "px"; }
   qBox.addEventListener("input", () => {
     count.textContent = `${qBox.value.length}/${MAX}`;
     count.classList.toggle("over", qBox.value.length >= MAX);
+    resize();
   });
   qBox.addEventListener("keydown", (ev) => {
     if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); $("ask-form").requestSubmit(); }
   });
 
+  let busy = false;
+  // Every question is a new, independent search: no history is sent, and there are no follow-ups.
   $("ask-form").addEventListener("submit", async (ev) => {
     ev.preventDefault();
     const question = qBox.value.trim();
-    if (!question) return;
-    const btn = $("ask-btn"), status = $("ask-status");
+    if (!question || busy) return;
+    busy = true;
+    const btn = $("ask-btn");
     btn.disabled = true;
-    const done = waiting(status);
+    qBox.value = ""; count.textContent = `0/${MAX}`; resize();
+    addMessage("me", question);
+    const bubble = addMessage("host");
+    const stop = typing(bubble);
     const { ok, data } = await post("/api/ask", question);
-    done();
+    stop();
+    busy = false;
     btn.disabled = false;
     if (!ok) {
-      status.replaceChildren(errorBox(data));
+      bubble.replaceChildren(el("div", { class: "notice err" }, MESSAGES[data.error] || data.message || MESSAGES.unavailable));
       if (data.error === "daily_limit") setLeft(0);
+      else if (!qBox.value) { qBox.value = question; qBox.dispatchEvent(new Event("input")); }
       return;
     }
     setLeft(data.questions_left);
-    qBox.value = ""; count.textContent = `0/${MAX}`;
-    const thread = el("section", { class: "thread" }, el("div", { class: "q" }, question), renderResult(data));
-    if (data.follow_ups_left > 0) thread.append(followForm(thread, data.id));
-    threads.prepend(thread);
-    thread.scrollIntoView({ behavior: "smooth", block: "start" });
+    fillAnswer(bubble, data);
+    bubble.parentElement.scrollIntoView({ behavior: "smooth", block: "start" });
+    qBox.focus();
   });
+
+  // Anonymous feedback: a dialog with a text box; the server keeps the text in its database
+  if (window.HTMLDialogElement) {
+    const dlg = $("feedback"), fbText = $("feedback-text"), fbSend = $("feedback-send"), fbStatus = $("feedback-status");
+    const FB_ERRORS = {
+      empty_feedback: "כתבו משהו קודם.",
+      feedback_too_long: "המשוב ארוך מדי.",
+      feedback_limit: "נשלחו כבר הרבה משובים מכאן היום. תודה! אפשר לנסות שוב מחר.",
+    };
+    $("feedback-open").hidden = false;
+    $("feedback-open").addEventListener("click", () => {
+      fbStatus.replaceChildren(); fbSend.disabled = false; dlg.showModal(); fbText.focus();
+    });
+    $("feedback-cancel").addEventListener("click", () => dlg.close());
+    $("feedback-form").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const text = fbText.value.trim();
+      if (!text) { fbStatus.replaceChildren(el("div", { class: "notice err" }, FB_ERRORS.empty_feedback)); return; }
+      fbSend.disabled = true;
+      fbStatus.replaceChildren(el("span", { class: "typing" }, el("i"), el("i"), el("i")));
+      let ok = false, data = {};
+      try {
+        const res = await fetch("/api/feedback", { method: "POST", headers: { "Content-Type": "application/json" },
+                                                   credentials: "same-origin", body: JSON.stringify({ text }) });
+        ok = res.ok;
+        data = await res.json().catch(() => ({}));
+      } catch (e) { data = { error: "network" }; }
+      if (ok) {
+        fbText.value = "";
+        fbStatus.replaceChildren(el("div", { class: "notice ok" }, "תודה! המשוב נשלח."));
+        setTimeout(() => dlg.close(), 1500);
+      } else {
+        fbSend.disabled = false;
+        fbStatus.replaceChildren(el("div", { class: "notice err" },
+          FB_ERRORS[data.error] || MESSAGES[data.error] || "המשוב לא נשלח. נסו שוב בעוד רגע."));
+      }
+    });
+  }
 
   fetch("/api/limits", { credentials: "same-origin" })
     .then((r) => r.json())
@@ -297,6 +442,8 @@ footer a { color:var(--accent); }
     return m ? `אפשר לחפש כרגע ב-${m[1]} מתוך ${m[2]} הפרקים.` : raw;
   }
   $("coverage").textContent = coverageText($("coverage").textContent);
+  if (!HOST) $("host-line").textContent = "שאלות ותשובות על הפרקים";
+  qBox.focus();
 })();
 </script>
 </body>

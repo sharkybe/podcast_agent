@@ -1,4 +1,4 @@
-"""Counters, conversations and the answer cache for the hosted service.
+"""Counters, conversations and anonymous feedback for the hosted service.
 
 Two implementations with the same methods:
 
@@ -13,10 +13,9 @@ two requests at the same moment cannot both take the last question.
 from __future__ import annotations
 
 import datetime as dt
-import json
 import threading
 from dataclasses import dataclass
-from typing import Any, Optional, Protocol, Sequence
+from typing import Optional, Protocol, Sequence
 
 
 @dataclass
@@ -53,9 +52,13 @@ class Store(Protocol):
 
     def give_back_follow_up(self, conv_id: str) -> None: ...
 
-    def cache_get(self, key: str) -> Optional[dict[str, Any]]: ...
+    def add_feedback(self, text: str) -> None:
+        """Keep one anonymous feedback message (only the text and the time). Never cleaned up."""
+        ...
 
-    def cache_put(self, key: str, value: dict[str, Any]) -> None: ...
+    def list_feedback(self) -> list[tuple[dt.datetime, str]]:
+        """All feedback, newest first."""
+        ...
 
     def cleanup(self, before: dt.date) -> None:
         """Drop counters and conversations older than `before`."""
@@ -67,7 +70,7 @@ class MemoryStore:
         self._lock = threading.Lock()
         self._counts: dict[tuple[dt.date, str, str], int] = {}
         self._conversations: dict[str, tuple[Conversation, dt.date]] = {}
-        self._cache: dict[str, dict[str, Any]] = {}
+        self._feedback: list[tuple[dt.datetime, str]] = []
 
     def take(self, day, counters):
         with self._lock:
@@ -109,11 +112,12 @@ class MemoryStore:
             if entry and entry[0].follow_ups > 0:
                 entry[0].follow_ups -= 1
 
-    def cache_get(self, key):
-        return self._cache.get(key)
+    def add_feedback(self, text):
+        with self._lock:
+            self._feedback.append((dt.datetime.now(dt.timezone.utc), text))
 
-    def cache_put(self, key, value):
-        self._cache[key] = value
+    def list_feedback(self):
+        return list(reversed(self._feedback))
 
     def cleanup(self, before):
         with self._lock:
@@ -137,10 +141,12 @@ CREATE TABLE IF NOT EXISTS conversations (
     answer text NOT NULL,
     follow_ups integer NOT NULL DEFAULT 0
 );
-CREATE TABLE IF NOT EXISTS answer_cache (
-    key text PRIMARY KEY,
-    value jsonb NOT NULL,
-    created_at timestamptz NOT NULL DEFAULT now()
+-- answers used to be cached here; removed, along with every question and answer it held
+DROP TABLE IF EXISTS answer_cache;
+CREATE TABLE IF NOT EXISTS feedback (
+    id bigserial PRIMARY KEY,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    text text NOT NULL
 );
 """
 
@@ -218,20 +224,14 @@ class PostgresStore:
             conn.execute("UPDATE conversations SET follow_ups = follow_ups - 1 WHERE id = %s AND follow_ups > 0",
                          (conv_id,))
 
-    def cache_get(self, key):
+    def add_feedback(self, text):
         with self._connect() as conn:
-            row = conn.execute("SELECT value FROM answer_cache WHERE key = %s", (key,)).fetchone()
-        if not row:
-            return None
-        return row[0] if isinstance(row[0], dict) else json.loads(row[0])
+            conn.execute("INSERT INTO feedback (text) VALUES (%s)", (text,))
 
-    def cache_put(self, key, value):
+    def list_feedback(self):
         with self._connect() as conn:
-            conn.execute(
-                "INSERT INTO answer_cache (key, value) VALUES (%s, %s::jsonb)"
-                " ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, created_at = now()",
-                (key, json.dumps(value, ensure_ascii=False)),
-            )
+            rows = conn.execute("SELECT created_at, text FROM feedback ORDER BY id DESC").fetchall()
+        return [(row[0], row[1]) for row in rows]
 
     def cleanup(self, before):
         with self._connect() as conn:
