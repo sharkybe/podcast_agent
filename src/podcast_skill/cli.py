@@ -50,7 +50,7 @@ def build_parser() -> argparse.ArgumentParser:
     i.add_argument("--show", help="Show slug under artifacts/ (optional if only one)")
     i.add_argument("--episode", type=int, action="append", help="Only this episode id (repeatable); re-embeds it")
     i.add_argument("--rebuild", action="store_true", help="Delete this model's index and embed everything again")
-    i.add_argument("--model", help="Embedding model, overrides index.embedding_model (e.g. text-embedding-3-small)")
+    i.add_argument("--model", help="Embedding model, overrides index.embedding_model (a Workers AI model id, e.g. @cf/baai/bge-m3)")
 
     s = sub.add_parser("search", help="Step 3: semantic search over the indexed transcripts")
     s.add_argument("query", help="What to look for, in natural language")

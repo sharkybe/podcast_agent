@@ -13,7 +13,7 @@ and dark theme and no build step or outside scripts. It looks like a chat with t
 - an opening message: "Hi, this is <host>'s virtual bot. You probably know my podcast <show>
   (linked to `server.podcast_url`, or the Spotify show page from `show.json`). This chat is for
   asking me about anything that came up in the episodes...", followed by a small note: answers are written automatically by Gemini from automatic
-  transcripts, questions go to OpenAI and Google and Google's free tier may use them, the number of
+  transcripts, questions go to Cloudflare and Google and Google's free tier may use them, the number of
   searchable episodes, and a link to the skill for Claude Pro users (`server.skill_url`);
 - a message box pinned to the bottom (Enter sends, Shift+Enter is a new line) with a character
   counter and "questions left today: 7 of 10";
@@ -46,7 +46,7 @@ References hold episode number, title, date, time and Spotify link. Transcript t
 
 Errors are JSON `{"error": code, "message": ...}`: `400 empty_question` / `question_too_long`,
 `404 not_found` (unknown id, or another browser's question), `429 daily_limit` / `follow_up_used`,
-`503 unavailable` (search failed, e.g. OpenAI down; nothing is counted).
+`503 unavailable` (search failed, e.g. Cloudflare down; nothing is counted).
 
 ## Limits
 
@@ -91,18 +91,21 @@ At build time `scripts/fetch_data.sh` clones it into `data/`, which then looks l
 data/Einat Natan/
   episodes.csv
   show.json
-  index/text-embedding-3-large-512d.db      # the compact copy (phase 2)
+  index/bge-m3.db                           # built with `index` (Cloudflare Workers AI bge-m3)
 ```
 
-The server picks the smallest `.db` in `data/<show>/index/` and embeds questions with the model and size
-stored in that file, so the 512-dimension copy just works. `PODCAST_DATA_DIR` (`data` in render.yaml)
+The server uses the index of `index.embedding_model` (`bge-m3.db`) when it is there, else the smallest
+`.db` in `data/<show>/index/`, and embeds questions with the model stored in that file. An index built
+with another provider (e.g. the old OpenAI files) is refused at startup with a message to rebuild it. `PODCAST_DATA_DIR` (`data` in render.yaml)
 may point at the show folder or at a folder holding exactly one show.
 
 ## Deploy
 
 1. In Render: **New > Blueprint**, pick this repo. Render reads `render.yaml` and creates the web
    service and the free Postgres. It asks for:
-   - `OPEN_AI_API_KEY`: your OpenAI key (question embeddings, about $0.04 per 1,000 questions)
+   - `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`: a free Cloudflare account and an API token
+     with the **Workers AI** permission (question embeddings with bge-m3; the free plan's 10,000
+     neurons a day cover about 9M tokens, far more than the daily question limit uses)
    - `GEMINI_API_KEY`: the free AI Studio key
    - `GITHUB_TOKEN`: a fine-grained GitHub token (Settings > Developer settings > Fine-grained tokens)
      with access to `podcast_agent_data` only and the permission **Contents: Read-only**. The build
@@ -131,7 +134,7 @@ PYTHONPATH=src .venv/bin/python -m podcast_skill serve            # open http://
 curl -s -X POST localhost:8000/api/ask -H 'content-type: application/json' -d '{"question": "באילו פרקים מדברים על אוכל?"}'
 ```
 
-Without `DATABASE_URL` the counters live in memory. Each question uses your OpenAI key (one small
+Without `DATABASE_URL` the counters live in memory. Each question uses your Cloudflare token (one small
 embedding request) and your Gemini key.
 
 ## Tests

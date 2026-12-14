@@ -43,13 +43,13 @@ from pydantic import BaseModel
 
 from podcast_skill.ask import AskResult, Asker, Turn
 from podcast_skill.config import load_config, load_dotenv, section
-from podcast_skill.embeddings import DEFAULT_API_KEY_ENV, OpenAIEmbedder
+from podcast_skill.embeddings import DEFAULT_MODEL, Embedder, build_embedder
 from podcast_skill.paths import ShowPaths, artifacts_dir
 from podcast_skill.server.store import Conversation, Store, build_store
 
 DEFAULTS: dict[str, Any] = {
     "data_dir": None,                 # show folder: episodes.csv, show.json, index/<model>[-<N>d].db
-    "index_file": None,               # pick one index file in data_dir/index/ (default: the smallest)
+    "index_file": None,               # file in data_dir/index/ (default: the index.embedding_model one, else the smallest)
     "questions_per_day": 10,
     "follow_ups_per_question": 1,
     "questions_per_ip_per_day": 30,
@@ -113,28 +113,34 @@ def index_meta(db_file: Path) -> dict[str, str]:
         conn.close()
 
 
-def find_index_file(data_dir: Path, name: Optional[str]) -> Path:
+def find_index_file(data_dir: Path, name: Optional[str], preferred: Optional[str] = None) -> Path:
+    """The named file; else `preferred` (the configured model's file) when it exists; else the smallest."""
     index_dir = data_dir / "index"
     if name:
         path = Path(name) if Path(name).is_absolute() else index_dir / name
         if not path.exists():
             raise FileNotFoundError(f"Index file {path} not found")
         return path
+    if preferred and (index_dir / preferred).is_file():
+        return index_dir / preferred
     files = sorted(index_dir.glob("*.db"), key=lambda p: p.stat().st_size) if index_dir.is_dir() else []
     if not files:
         raise FileNotFoundError(f"No index file in {index_dir}")
-    return files[0]   # the compact copy, when both are there
+    return files[0]
 
 
-def embedder_for_index(config: dict[str, Any], db_file: Path) -> OpenAIEmbedder:
-    """Questions must be embedded with the model and size the index was built with."""
+def embedder_for_index(config: dict[str, Any], db_file: Path) -> Embedder:
+    """Questions must be embedded with the model the index was built with."""
     meta = index_meta(db_file)
-    cfg = section(config, "index")
-    return OpenAIEmbedder(
-        model=meta.get("model") or cfg.get("embedding_model"),
-        dimensions=int(meta["dimensions"]) if meta.get("dimensions") else None,
-        api_key_env=cfg.get("api_key_env") or DEFAULT_API_KEY_ENV,
-    )
+    model = meta.get("model") or section(config, "index").get("embedding_model") or DEFAULT_MODEL
+    if not model.startswith("@cf/") or meta.get("dimensions"):
+        raise RuntimeError(
+            f"{db_file.name} was built with {model}"
+            + (f" at {meta['dimensions']} dimensions" if meta.get("dimensions") else "")
+            + ", which is not a Cloudflare Workers AI model at its native size. "
+            "Rebuild the index with `python -m podcast_skill index --rebuild`."
+        )
+    return build_embedder(config, model)
 
 
 # ---------------------------------------------------------------- helpers
@@ -269,8 +275,8 @@ def create_app(config: Optional[dict[str, Any]] = None, *, asker: Optional[Asker
 
     if asker is None:
         data_dir = find_data_dir(config, s["data_dir"])
-        db_file = find_index_file(data_dir, s["index_file"])
         paths = ShowPaths.at(data_dir)
+        db_file = find_index_file(data_dir, s["index_file"], paths.index_file(build_embedder(config).model).name)
         asker = Asker(config, paths, embedder=embedder_for_index(config, db_file), index_file=db_file)
         if paths.show_json.exists():
             import json

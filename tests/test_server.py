@@ -194,23 +194,28 @@ def test_find_data_dir(config, tmp_path):
         find_data_dir(config, str(tmp_path / "nope"))
 
 
-def test_server_picks_the_compact_index_and_its_dimensions(config, show, tmp_path):  # noqa: F811
-    index_show(config, show, embedder=FakeEmbedder(), count_tokens=words)
-    big = show.index_file("fake-model")
-    small = show.index_dir / "fake-model-4d.db"
+def test_server_prefers_the_configured_models_index(config, show):  # noqa: F811
     import shutil
     import sqlite3
 
-    shutil.copy(big, small)
-    conn = sqlite3.connect(small)
-    conn.execute("INSERT OR REPLACE INTO meta VALUES ('dimensions', '4')")
-    conn.execute("DELETE FROM chunks WHERE id > 1")
+    index_show(config, show, embedder=FakeEmbedder(), count_tokens=words)
+    old = show.index_file("fake-model")
+    current = show.index_file("@cf/baai/bge-m3")
+    shutil.copy(old, current)
+    conn = sqlite3.connect(current)
+    conn.execute("UPDATE meta SET value = '@cf/baai/bge-m3' WHERE key = 'model'")
     conn.commit()
-    conn.execute("VACUUM")
     conn.close()
-    assert find_index_file(ShowPaths.at(show.root).root, None) == small
-    embedder = embedder_for_index(config, small)
-    assert embedder.dimensions == 4
+    data_dir = ShowPaths.at(show.root).root
+    assert find_index_file(data_dir, None, "bge-m3.db") == current
+    assert find_index_file(data_dir, None, "missing.db") in (old, current)   # falls back to the smallest
+    assert embedder_for_index(config, current).model == "@cf/baai/bge-m3"
+
+
+def test_server_refuses_an_index_from_another_provider(config, show):  # noqa: F811
+    index_show(config, show, embedder=FakeEmbedder(), count_tokens=words)
+    with pytest.raises(RuntimeError, match="--rebuild"):
+        embedder_for_index(config, show.index_file("fake-model"))
 
 
 def test_home_greets_as_the_host(setup):

@@ -21,7 +21,9 @@ services:
         value: data
       - key: GITHUB_TOKEN             # fine-grained token, read-only Contents on podcast_agent_data only
         sync: false
-      - key: OPEN_AI_API_KEY          # embeddings of the questions (name set by index.api_key_env)
+      - key: CLOUDFLARE_ACCOUNT_ID    # embeddings of the questions (Workers AI bge-m3, free tier)
+        sync: false
+      - key: CLOUDFLARE_API_TOKEN     # API token with the "Workers AI" permission
         sync: false
       - key: GEMINI_API_KEY           # free-tier key from Google AI Studio
         sync: false

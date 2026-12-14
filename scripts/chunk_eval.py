@@ -11,7 +11,7 @@ where the answer is said:
 A chunk "contains the answer" when one of its speaker turns starts inside [t_from, t_to] (or the
 span sits inside one long turn). An episode is ranked by its best chunk, as `search` does.
 
-Usage (needs the OpenAI key, like `index`):
+Usage (needs the Cloudflare account ID and API token, like `index`):
     PYTHONPATH=src .venv/bin/python scripts/chunk_eval.py \
         --transcripts artifacts/<show>/transcripts --questions eval/questions_he.jsonl \
         --out artifacts/_chunk_experiment --sizes 200:40,400:80,800:160,1200:240
@@ -28,10 +28,9 @@ from pathlib import Path
 import numpy as np
 
 from podcast_skill.chunking import chunk_transcript, parse_turns, tiktoken_counter
-from podcast_skill.config import load_config, load_dotenv, section
-from podcast_skill.embeddings import OpenAIEmbedder
+from podcast_skill.config import load_config, load_dotenv
+from podcast_skill.embeddings import CloudflareEmbedder, build_embedder
 
-PRICE_PER_M = {"text-embedding-3-large": 0.13, "text-embedding-3-small": 0.02}
 BUDGETS = (1000, 2000, 4000, 8000)   # tokens of passages the agent reads per search
 K_PASSAGES = (1, 3, 5, 10, 30)
 K_EPISODES = (1, 3, 5, 10)
@@ -45,22 +44,11 @@ def parse_sizes(text: str) -> list[tuple[int, int]]:
     return sizes
 
 
-def _embed_with_backoff(embedder: OpenAIEmbedder, batch: list[str], attempts: int = 8) -> np.ndarray:
-    """Embed one batch, waiting and retrying on rate limits (a whole corpus hits the tokens-per-minute cap)."""
-    for attempt in range(attempts):
-        try:
-            return embedder.embed(batch)
-        except Exception as error:  # openai.RateLimitError; not imported so the module loads without openai
-            if "429" not in str(error) and "rate" not in str(error).lower() or attempt == attempts - 1:
-                raise
-            time.sleep(min(60, 5 * 2 ** attempt))
-    raise AssertionError("unreachable")
-
-
-def embed_parallel(embedder: OpenAIEmbedder, texts: list[str], workers: int) -> np.ndarray:
+def embed_parallel(embedder: CloudflareEmbedder, texts: list[str], workers: int) -> np.ndarray:
+    """Batches in parallel; the embedder itself waits and retries on rate limits."""
     batches = [texts[i:i + embedder.batch_size] for i in range(0, len(texts), embedder.batch_size)]
     with ThreadPoolExecutor(workers) as pool:
-        parts = list(pool.map(lambda b: _embed_with_backoff(embedder, b), batches))
+        parts = list(pool.map(embedder.embed, batches))
     return np.vstack(parts)
 
 
@@ -138,11 +126,9 @@ def main() -> int:
     args = parser.parse_args()
 
     load_dotenv()
-    cfg = section(load_config(), "index")
-    model = args.model or cfg.get("embedding_model") or "text-embedding-3-large"
-    embedder = OpenAIEmbedder(model=model, dimensions=cfg.get("dimensions") or None,
-                              api_key_env=cfg.get("api_key_env") or "OPENAI_API_KEY",
-                              batch_size=int(cfg.get("batch_size") or 96))
+    embedder = build_embedder(load_config(), args.model)
+    model = embedder.model
+    slug = model.rstrip("/").rsplit("/", 1)[-1]   # @cf/baai/bge-m3 -> bge-m3, for cache file names
     out = Path(args.out)
     (out / "cache").mkdir(parents=True, exist_ok=True)
     transcripts = {p.name: p.read_text(encoding="utf-8") for p in sorted(Path(args.transcripts).glob("*.txt"))}
@@ -156,7 +142,7 @@ def main() -> int:
     print(f"{len(transcripts)} transcripts, {corpus_tokens:,} tokens, {corpus_words:,} words "
           f"({corpus_tokens / corpus_words:.2f} tokens per word), {len(questions)} questions, model {model}")
 
-    qcache = out / "cache" / f"questions-{model}.npy"
+    qcache = out / "cache" / f"questions-{slug}.npy"
     if qcache.exists() and len(np.load(qcache)) == len(questions):
         qvecs = np.load(qcache)
     else:
@@ -166,7 +152,7 @@ def main() -> int:
     summary, per_question = [], []
     for size, overlap in parse_sizes(args.sizes):
         rows = build_chunks(transcripts, count, size, overlap)
-        cache = out / "cache" / f"{model}-{size}-{overlap}.npy"
+        cache = out / "cache" / f"{slug}-{size}-{overlap}.npy"
         embedded_tokens = sum(r["tokens"] for r in rows)
         started = time.time()
         if cache.exists() and len(np.load(cache)) == len(rows):
@@ -182,7 +168,6 @@ def main() -> int:
             "median_words": int(np.median([r["words"] for r in rows])),
             "median_seconds": chunk_seconds(rows, transcripts),
             "embedded_tokens": embedded_tokens,
-            "cost_usd": round(embedded_tokens / 1e6 * PRICE_PER_M.get(model, 0.13), 3),
             "index_mb": round(matrix.nbytes / 1e6, 1),
             "embed_seconds": round(time.time() - started, 1),
             **summarize(results),

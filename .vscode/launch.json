@@ -66,11 +66,11 @@
       "justMyCode": true
     },
     {
-      "name": "Step 3: index with text-embedding-3-small (test)",
+      "name": "Step 3: rebuild the index from scratch",
       "type": "debugpy",
       "request": "launch",
       "module": "podcast_skill",
-      "args": ["index", "--model", "text-embedding-3-small"],
+      "args": ["index", "--rebuild"],
       "cwd": "${workspaceFolder}",
       "env": { "PYTHONPATH": "${workspaceFolder}/src" },
       "envFile": "${workspaceFolder}/.env",

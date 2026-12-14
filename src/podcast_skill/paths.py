@@ -45,6 +45,7 @@ class ShowPaths:
         return self.transcripts_dir / f"{episode_id:03d}.txt"
 
     def index_file(self, model: str, dimensions: int | None = None) -> Path:
-        """Separate file per model (and size), so testing another model never touches this one."""
+        """Separate file per model (and size), so testing another model never touches this one.
+        Named after the last part of the model id: `@cf/baai/bge-m3` -> `bge-m3.db`."""
         suffix = f"-{dimensions}d" if dimensions else ""
-        return self.index_dir / f"{model}{suffix}.db"
+        return self.index_dir / f"{model.rstrip('/').rsplit('/', 1)[-1]}{suffix}.db"

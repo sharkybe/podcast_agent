@@ -38,12 +38,12 @@ Nothing is committed yet for the refactor: all changes are staged in git.
 - Early episodes (2018) of the test show may have no transcript on Spotify.
 
 ## Step 3: index + search
-- `index`: every `done` transcript -> chunks of ~400 tokens (80 overlap) built from whole speaker turns, `[m:ss]` stripped from the text and kept as `t_start`/`t_end` columns -> OpenAI embeddings -> SQLite `artifacts/<show>/index/<model>.db`.
-- One index file per embedding model (and `dimensions`), so `--model text-embedding-3-small` builds a separate test index and never touches the `3-large` one. Default is `text-embedding-3-large`.
+- `index`: every `done` transcript -> chunks of ~400 tokens (80 overlap) built from whole speaker turns, `[m:ss]` stripped from the text and kept as `t_start`/`t_end` columns -> bge-m3 embeddings (Cloudflare Workers AI; OpenAI `text-embedding-3-large` until 2026-12) -> SQLite `artifacts/<show>/index/<model>.db`.
+- One index file per embedding model (named after the last part of the model id), so `--model` builds a separate test index and never touches the main one. Default is `@cf/baai/bge-m3` (`bge-m3.db`).
 - Incremental: per-episode hash of transcript + chunk settings; changed episodes are re-embedded, episodes no longer `done` are removed, one transaction per episode so an interrupted run resumes.
 - `search`: exact brute force (all vectors in one numpy matrix, dot product; no FAISS, no vector DB). Retrieves the `top_chunks` best passages (default 30) and groups them by episode: ranked episodes, each with passages in episode order. `--json` gives full text for the agent.
 - Vector search only (no BM25/FTS5): questions are broad and topical ("which episodes discuss eating disorders and what behaviours do they describe").
-- API key: the variable named by `index.api_key_env` (`OPEN_AI_API_KEY` in this repo's `config.yaml`), read from the environment or from `.env` (gitignored, loaded by `load_dotenv` in the CLI; real env vars win). Never stored in `config.yaml`. VS Code launch configs also pass `.env` via `envFile`.
+- Credentials: the variables named by `index.account_id_env` and `index.api_token_env` (`CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`), read from the environment or from `.env` (gitignored, loaded by `load_dotenv` in the CLI; real env vars win). Never stored in `config.yaml`. VS Code launch configs also pass `.env` via `envFile`.
 - Measured on the real transcripts: 149 episodes = 4.36M tokens, 12.3k chunks (median 356 tokens, max 498). 200 episodes ~ 5.8M tokens, ~16k chunks, ~$0.75 with `3-large`; index ~200 MB at 3072 dims (set `index.dimensions: 1024` to shrink it).
 - Local embedding models were considered (`bge-m3`, `multilingual-e5-large`): free and private but need torch (~2 GB), possibly a newer Python than the system 3.9, and are slower. `ivrit-ai` on Hugging Face only publishes speech models (Whisper, pyannote diarization), no embeddings. Another embedder can be added in `embeddings.py` (protocol `Embedder`).
 
@@ -67,8 +67,8 @@ Nothing is committed yet for the refactor: all changes are staged in git.
 export PYTHONPATH=src
 .venv/bin/python -m podcast_skill discover "<name or Spotify link>"      # then re-run with --pick N
 .venv/bin/python -m podcast_skill transcribe --limit 2
-# put OPEN_AI_API_KEY=sk-... in .env (gitignored)
-.venv/bin/python -m podcast_skill index                                  # add --model text-embedding-3-small to test
+# put CLOUDFLARE_ACCOUNT_ID=... and CLOUDFLARE_API_TOKEN=... in .env (gitignored)
+.venv/bin/python -m podcast_skill index                                  # --rebuild to embed everything again
 .venv/bin/python -m podcast_skill search "in which episodes do they talk about food?"
 .venv/bin/python -m pytest                                               # offline, 72 tests
 ```
