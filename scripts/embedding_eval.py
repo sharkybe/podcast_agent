@@ -34,7 +34,7 @@ from chunk_eval import evaluate, summarize  # noqa: E402
 from podcast_skill import episodes_csv as csvstore  # noqa: E402
 from podcast_skill.chunking import tiktoken_counter  # noqa: E402
 from podcast_skill.config import load_config, load_dotenv, section  # noqa: E402
-from podcast_skill.embeddings import GeminiEmbedder, LocalEmbedder, OpenAIEmbedder, normalize  # noqa: E402
+from podcast_skill.embeddings import GeminiEmbedder, LocalEmbedder, normalize  # noqa: E402
 
 OPENAI_MODEL = "text-embedding-3-large"
 
@@ -243,6 +243,8 @@ def main() -> int:
     if qcache.exists():
         models["openai"] = (openai_matrix, np.load(qcache), {})
     elif args.with_openai:
+        from podcast_skill.embeddings import OpenAIEmbedder   # only for this one opt-in call
+
         stored_dims = int(meta.get("dimensions") or 0) or None
         embedder = OpenAIEmbedder(model=OPENAI_MODEL, dimensions=stored_dims,
                                   api_key_env=cfg.get("api_key_env") or "OPENAI_API_KEY")
