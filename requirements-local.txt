@@ -1,2 +1,3 @@
 # Open embedding models run locally (scripts/embedding_eval.py --models local:<id>). Weights come from Hugging Face.
-sentence-transformers>=3.0.0
+# [onnx] adds onnxruntime + optimum for the int8 ONNX variant (local-onnx-int8:<id>).
+sentence-transformers[onnx]>=3.2.0

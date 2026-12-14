@@ -7,6 +7,8 @@ similarity. OpenAI is what the index uses; Gemini (free tier) is there to compar
 from __future__ import annotations
 
 import os
+import platform
+from pathlib import Path
 from typing import Any, Optional, Protocol, Sequence
 
 import numpy as np
@@ -156,35 +158,78 @@ LOCAL_PREFIX = {
     "intfloat/multilingual-e5": {"query": "query: ", "document": "passage: "},
     "google/embeddinggemma": {"query": "task: search result | query: ", "document": "title: none | text: "},
 }
-_LOCAL_MODELS: dict[str, Any] = {}
+_LOCAL_MODELS: dict[tuple, Any] = {}
+
+
+QUANTIZATIONS = ("onnx-int8", "torch-int8")
+
+
+def onnx_int8_config() -> str:
+    """onnxruntime dynamic-quantization preset for this CPU: arm64 (Apple, Graviton) or avx2 (any x86 server)."""
+    return "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "avx2"
+
+
+def _load_local(model: str, quantize: Optional[str], device: Optional[str]) -> Any:
+    from sentence_transformers import SentenceTransformer
+
+    if quantize is None:
+        return SentenceTransformer(model, device=device)
+    if quantize == "torch-int8":
+        # int8 weights for every Linear layer, computed on the CPU (PyTorch dynamic quantization)
+        import torch
+
+        if platform.machine().lower() in ("arm64", "aarch64"):
+            torch.backends.quantized.engine = "qnnpack"
+        st = SentenceTransformer(model, device="cpu")
+        return torch.ao.quantization.quantize_dynamic(st, {torch.nn.Linear}, dtype=torch.qint8)
+    if quantize == "onnx-int8":
+        # Export to ONNX once, quantize the weights to int8, keep it under ~/.cache/podcast_agent/onnx.
+        from sentence_transformers import export_dynamic_quantized_onnx_model
+
+        preset = onnx_int8_config()
+        root = Path(os.environ.get("PODCAST_ONNX_DIR") or Path.home() / ".cache" / "podcast_agent" / "onnx")
+        folder = root / model.replace("/", "__")
+        file_name = f"onnx/model_qint8_{preset}.onnx"
+        if not (folder / file_name).exists():
+            exported = SentenceTransformer(model, backend="onnx", device="cpu")
+            exported.save(str(folder))
+            export_dynamic_quantized_onnx_model(exported, preset, str(folder))
+        return SentenceTransformer(str(folder), backend="onnx", device="cpu", model_kwargs={"file_name": file_name})
+    raise ValueError(f"quantize must be one of {QUANTIZATIONS} or None, not {quantize!r}")
 
 
 class LocalEmbedder:
     """Open model run on this machine with sentence-transformers (`pip install sentence-transformers`).
 
     Weights are downloaded from Hugging Face on first use. The loaded model is shared by the query
-    and document embedders of the same name.
+    and document embedders with the same name, quantization and device.
+    `quantize`: None (float32), "onnx-int8" (onnxruntime, needs `sentence-transformers[onnx]`) or
+    "torch-int8" (PyTorch dynamic quantization); both int8 variants run on the CPU.
     """
 
     def __init__(self, model: str, role: str = "document", dimensions: Optional[int] = None,
-                 batch_size: int = 32, model_obj: Any = None):
+                 batch_size: int = 32, model_obj: Any = None, quantize: Optional[str] = None,
+                 device: Optional[str] = None):
         if role not in ("query", "document"):
             raise ValueError(f"role must be 'query' or 'document', not {role!r}")
+        if quantize is not None and quantize not in QUANTIZATIONS:
+            raise ValueError(f"quantize must be one of {QUANTIZATIONS} or None, not {quantize!r}")
         self.model = model
         self.role = role
         self.dimensions = dimensions
         self.batch_size = batch_size
+        self.quantize = quantize
+        self.device = device
+        self._key = (model, quantize, device)
         if model_obj is not None:
-            _LOCAL_MODELS[model] = model_obj
+            _LOCAL_MODELS[self._key] = model_obj
         prefixes = next((v for k, v in LOCAL_PREFIX.items() if model.startswith(k)), {})
         self.prefix = prefixes.get(role, "")
 
     def _get_model(self):
-        if self.model not in _LOCAL_MODELS:
-            from sentence_transformers import SentenceTransformer
-
-            _LOCAL_MODELS[self.model] = SentenceTransformer(self.model)
-        return _LOCAL_MODELS[self.model]
+        if self._key not in _LOCAL_MODELS:
+            _LOCAL_MODELS[self._key] = _load_local(self.model, self.quantize, self.device)
+        return _LOCAL_MODELS[self._key]
 
     def embed(self, texts: Sequence[str]) -> np.ndarray:
         if not texts:

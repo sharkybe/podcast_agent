@@ -13,7 +13,7 @@ Usage:
     PYTHONPATH=src .venv/bin/python scripts/embedding_eval.py \\
         --show-dir artifacts/<show> --questions eval/questions_he.jsonl \\
         --out artifacts/_embedding_experiment [--with-openai] \\
-        [--models gemini-embedding-2,local:BAAI/bge-m3,local:intfloat/multilingual-e5-large]
+        [--models gemini-embedding-2,local:BAAI/bge-m3,local-onnx-int8:BAAI/bge-m3] [--footprint]
 """
 from __future__ import annotations
 
@@ -147,6 +147,47 @@ def embed_cached(embedder, texts: list[str], cache_dir: Path, batch: int, pause:
     return np.vstack(parts)
 
 
+def probe(spec: str, questions_file: str) -> None:
+    """Child process for --footprint: load one local model on the CPU and embed questions one by one."""
+    import resource
+
+    kind, _, model = spec.partition(":")
+    quantize = kind.removeprefix("local-") if kind != "local" else None
+    texts = [json.loads(line)["question"] for line in Path(questions_file).read_text(encoding="utf-8").splitlines()
+             if line.strip()][:20]
+    started = time.time()
+    embedder = LocalEmbedder(model, role="query", quantize=quantize, device="cpu")
+    embedder.embed(texts[:1])
+    load_seconds = time.time() - started
+    latencies = []
+    for text in texts[1:]:
+        t0 = time.time()
+        embedder.embed([text])
+        latencies.append(time.time() - t0)
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    peak_mb = peak / 1e6 if sys.platform == "darwin" else peak / 1e3   # bytes on macOS, KB on Linux
+    print(json.dumps({"spec": spec, "load_seconds": round(load_seconds, 1), "peak_rss_mb": round(peak_mb),
+                      "query_ms_cpu": round(1000 * float(np.median(latencies)))}))
+
+
+def footprint(specs: list[str], questions_file: str) -> list[dict]:
+    import subprocess
+
+    results = []
+    for spec in specs:
+        if not spec.startswith("local"):
+            continue
+        done = subprocess.run([sys.executable, __file__, "--probe", spec, "--questions", questions_file,
+                               "--show-dir", ".", "--out", "."], capture_output=True, text=True)
+        line = (done.stdout.strip().splitlines() or [""])[-1]
+        try:
+            results.append(json.loads(line))
+        except json.JSONDecodeError:
+            results.append({"spec": spec, "error": (done.stderr or done.stdout)[-500:]})
+        print(json.dumps(results[-1]), flush=True)
+    return results
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--show-dir", required=True, help="artifacts/<show> (episodes.csv and index/)")
@@ -158,6 +199,10 @@ def main() -> int:
                              "(e.g. local:BAAI/bge-m3, local:intfloat/multilingual-e5-large)")
     parser.add_argument("--dims", default="3072,1536,1024,768,512", help="Vector sizes to score, comma-separated "
                         "(sizes above a model's own are skipped)")
+    parser.add_argument("--footprint", action="store_true",
+                        help="Also measure, per local model, a query-only process on the CPU: load time, "
+                             "peak memory and latency of one question (what a server needs)")
+    parser.add_argument("--probe", help=argparse.SUPPRESS)
     parser.add_argument("--local-batch", type=int, default=16, help="Texts per forward pass for local models")
     parser.add_argument("--batch", type=int, default=50, help="Texts per Gemini request (keep it fixed when resuming)")
     parser.add_argument("--pause", type=float, default=0.0, help="Seconds to wait between Gemini requests")
@@ -166,6 +211,9 @@ def main() -> int:
     parser.add_argument("--save-index", default="",
                         help="Also write an index file per candidate next to the OpenAI one at these sizes, e.g. 3072,768")
     args = parser.parse_args()
+    if args.probe:
+        probe(args.probe, args.questions)
+        return 0
 
     load_dotenv()
     cfg = section(load_config(), "index")
@@ -206,17 +254,19 @@ def main() -> int:
         print("Skipping OpenAI: no cached question vectors and no --with-openai")
 
     for spec in [m.strip() for m in args.models.split(",") if m.strip()]:
-        local = spec.startswith("local:")
-        model = spec.removeprefix("local:")
+        kind, _, model = spec.partition(":") if ":" in spec else ("gemini", "", spec)
+        local = kind.startswith("local")
+        quantize = kind.removeprefix("local-") if kind != "local" and local else None
         if local:
-            doc = LocalEmbedder(model, role="document", batch_size=args.local_batch)
-            query = LocalEmbedder(model, role="query", batch_size=args.local_batch)
+            doc = LocalEmbedder(model, role="document", batch_size=args.local_batch, quantize=quantize)
+            query = LocalEmbedder(model, role="query", batch_size=args.local_batch, quantize=quantize)
             batch, pause = 500, 0.0     # cache granularity only; the model batches internally
         else:
             doc = GeminiEmbedder(model=model, role="document", batch_size=args.batch)
             query = GeminiEmbedder(model=model, role="query", batch_size=args.batch)
             batch, pause = args.batch, args.pause
-        name = model.split("/")[-1]
+        base = model.split("/")[-1]
+        name = f"{base}-{quantize}" if quantize else base
         print(f"Embedding {len(rows):,} chunks with {model} (resumes from {out / 'cache'})")
         started = time.time()
         matrix = embed_cached(doc, [r["text"] for r in rows], out / "cache" / f"{name}-chunks", batch, pause)
@@ -235,6 +285,9 @@ def main() -> int:
                                         "query_latency_ms": round(1000 * float(np.median(latencies))) if latencies else None})
         # Open models other than Matryoshka-trained ones lose a lot when cut short: score and save
         # them at their own size only.
+        if quantize and (out / "cache" / f"{base}-chunks").exists() and base in models:
+            # the realistic server setup: index built once with the full model, queries with int8
+            models[f"{base} index + {quantize} queries"] = (models[base][0], qvecs, {"mrl": False})
         mrl = not local or model.startswith("google/embeddinggemma")
         models[name][2]["mrl"] = mrl
         sizes = [int(x) for x in args.save_index.split(",") if x.strip()]
@@ -261,7 +314,11 @@ def main() -> int:
                               **{f"budget{b}": v for b, v in r["budget_hit"].items()}} for r in results]
             print(json.dumps(entry, ensure_ascii=False))
 
-    run_meta = {"index": db_file.name, "chunks": len(rows), "questions": len(questions),
+    if args.footprint:
+        run_meta_footprint = footprint([m.strip() for m in args.models.split(",") if m.strip()], args.questions)
+    else:
+        run_meta_footprint = []
+    run_meta = {"footprint": run_meta_footprint, "index": db_file.name, "chunks": len(rows), "questions": len(questions),
                 "chunk_tokens": sum(r["tokens"] for r in rows)}
     (out / "results.json").write_text(json.dumps({"meta": run_meta, "configs": summary}, indent=2, ensure_ascii=False),
                                       encoding="utf-8")
