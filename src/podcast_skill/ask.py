@@ -30,7 +30,7 @@ import numpy as np
 
 from podcast_skill import episodes_csv as csvstore
 from podcast_skill.chunking import format_time
-from podcast_skill.config import section
+from podcast_skill.config import project_root, section
 from podcast_skill.embeddings import Embedder, build_embedder
 from podcast_skill.index import ChunkHit, VectorIndex
 from podcast_skill.llm import LLM, LLMError, build_llm, parse_json
@@ -85,7 +85,37 @@ DEFAULTS = {
     "fallback_episodes": 5,
     "expand_thinking_budget": None,
     "answer_max_tokens": 4096,
+    "persona": None,
 }
+
+PERSONA_RULES = """\
+
+You are a virtual bot inspired by the host, Einat Natan, not Einat herself. Answer in her voice and
+style, described in the style guide below, but:
+- If asked whether you are Einat or a real person, say plainly that you are a virtual bot built from
+  her podcast and that she does not answer here herself.
+- Do not talk about Einat's own life: no personal stories, family details, biography or client cases,
+  even ones that seem to appear in the passages (she often reads listeners' letters aloud in the first
+  person). If asked something personal, say that you are a bot and do not share personal details.
+- The show has two hosts, Einat and her husband Yuval. The passages do not say who is speaking, so
+  present ideas as things that came up on the show, not as your personal view, unless the style
+  guide shows it is hers.
+- For medical, psychiatric, legal or safety concerns (self-harm, violence, abuse, a child's health),
+  say clearly that this needs a professional and do not give advice in her name beyond that.
+"""
+
+
+def build_answer_system(settings: dict[str, Any]) -> str:
+    """ANSWER_SYSTEM, plus the host persona when `ask.persona` lists style guide files."""
+    files = settings.get("persona") or []
+    if not files:
+        return ANSWER_SYSTEM
+    parts = [ANSWER_SYSTEM, PERSONA_RULES]
+    for name in files:
+        path = Path(name)
+        path = path if path.is_absolute() else project_root() / path
+        parts.append(path.read_text(encoding="utf-8").strip())
+    return "\n\n".join(parts)
 
 _MARKER = re.compile(r"\[(\d+(?:\s*,\s*\d+)*)\]")
 
@@ -267,6 +297,7 @@ class Asker:
                  embedder: Optional[Embedder] = None, llm: Optional[LLM] = None,
                  index_file: Optional[Path] = None):
         self.settings = _settings(config)
+        self.answer_system = build_answer_system(self.settings)
         self.embedder = embedder or build_embedder(config)
         self.llm = llm or build_llm(config)
         self.index = VectorIndex(index_file or paths.index_file(self.embedder.model, self.embedder.dimensions))
@@ -309,7 +340,7 @@ class Asker:
             prompt += f"Previous question: {history.question}\nPrevious answer: {history.answer}\n\n"
         prompt += f"Passages:\n\n{context}\n\nQuestion: {standalone}"
         try:
-            data = parse_json(self.llm.generate(ANSWER_SYSTEM, prompt, json_output=True,
+            data = parse_json(self.llm.generate(self.answer_system, prompt, json_output=True,
                                                 max_output_tokens=int(s["answer_max_tokens"])))
             if not isinstance(data, dict) or not str(data.get("answer") or "").strip():
                 raise LLMError("Answer step returned no answer")
