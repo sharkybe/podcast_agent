@@ -1,6 +1,6 @@
 """Free answer path: answer a question without Claude, with a fixed pipeline.
 
-    expand (LLM) -> embed (OpenAI) -> search and merge -> answer (LLM) -> references
+    expand (LLM) -> embed (Cloudflare bge-m3) -> search and merge -> answer (LLM) -> references
 
 It mirrors what SKILL.md step 4 asks Claude to do, in at most two LLM calls:
 

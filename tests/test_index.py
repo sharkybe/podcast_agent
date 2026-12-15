@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 from podcast_skill import episodes_csv as csvstore
-from podcast_skill.embeddings import OpenAIEmbedder, normalize
+from podcast_skill.embeddings import CloudflareAPIError, CloudflareEmbedder, build_embedder, normalize
 from podcast_skill.index import format_hits, index_show, search_episodes
 from podcast_skill.paths import ShowPaths
 
@@ -151,31 +151,82 @@ def test_format_hits(config, show):
     assert format_hits([]) == "No matching passages."
 
 
-class _FakeOpenAI:
-    """Mimics client.embeddings.create, returning items out of order to test sorting."""
+class _FakeCloudflare:
+    """Stands in for the HTTP POST to Workers AI; can fail the first calls with an HTTP status."""
 
-    def __init__(self):
+    def __init__(self, fail_with=()):
         self.requests = []
-        self.embeddings = self
+        self.fail_with = list(fail_with)
 
-    def create(self, input, model, **kwargs):
-        self.requests.append((list(input), model, kwargs))
-        items = [type("Item", (), {"index": i, "embedding": [float(len(t)), 1.0]})() for i, t in enumerate(input)]
-        return type("Response", (), {"data": list(reversed(items))})()
+    def __call__(self, url, headers, payload):
+        self.requests.append((url, headers, payload))
+        if self.fail_with:
+            raise CloudflareAPIError(self.fail_with.pop(0), "busy")
+        data = [[float(len(t)), 1.0] for t in payload["text"]]
+        return {"success": True, "result": {"shape": [len(data), 2], "data": data}}
 
 
-def test_openai_embedder_batches_orders_and_normalizes():
-    client = _FakeOpenAI()
-    embedder = OpenAIEmbedder("m", dimensions=2, batch_size=2, client=client)
+@pytest.fixture
+def cloudflare_env(monkeypatch):
+    monkeypatch.setenv("CLOUDFLARE_ACCOUNT_ID", "acct")
+    monkeypatch.setenv("CLOUDFLARE_API_TOKEN", "tok")
+
+
+def test_cloudflare_embedder_batches_and_normalizes(cloudflare_env):
+    post = _FakeCloudflare()
+    embedder = CloudflareEmbedder(batch_size=2, post=post)
     vectors = embedder.embed(["a", "bbb", "cc"])
-    assert [len(r[0]) for r in client.requests] == [2, 1]
-    assert client.requests[0][2] == {"dimensions": 2}
+    assert [len(r[2]["text"]) for r in post.requests] == [2, 1]
+    url, headers, _ = post.requests[0]
+    assert url == "https://api.cloudflare.com/client/v4/accounts/acct/ai/run/@cf/baai/bge-m3"
+    assert headers["Authorization"] == "Bearer tok"
     assert vectors.shape == (3, 2)
     assert np.allclose(np.linalg.norm(vectors, axis=1), 1.0)
     assert vectors[1][0] > vectors[0][0]  # "bbb" (3) kept its place after "a" (1)
 
 
-def test_openai_embedder_requires_api_key(monkeypatch):
-    monkeypatch.delenv("PODCAST_TEST_KEY", raising=False)
-    with pytest.raises(RuntimeError, match="PODCAST_TEST_KEY"):
-        OpenAIEmbedder("m", api_key_env="PODCAST_TEST_KEY").embed(["x"])
+def test_cloudflare_embedder_retries_rate_limits_only(cloudflare_env):
+    sleeps = []
+    post = _FakeCloudflare(fail_with=[429, 503])
+    vectors = CloudflareEmbedder(post=post, sleep=sleeps.append).embed(["x"])
+    assert vectors.shape == (1, 2) and len(post.requests) == 3 and len(sleeps) == 2
+    with pytest.raises(CloudflareAPIError, match="401"):
+        CloudflareEmbedder(post=_FakeCloudflare(fail_with=[401]), sleep=sleeps.append).embed(["x"])
+
+
+def test_cloudflare_embedder_retries_connection_resets(cloudflare_env):
+    calls = []
+
+    def post(url, headers, payload):
+        calls.append(payload)
+        if len(calls) == 1:
+            raise ConnectionResetError(54, "Connection reset by peer")
+        return {"success": True, "result": {"data": [[1.0, 0.0]]}}
+
+    vectors = CloudflareEmbedder(post=post, sleep=lambda s: None).embed(["x"])
+    assert vectors.shape == (1, 2) and len(calls) == 2
+
+
+def test_cloudflare_embedder_rejects_wrong_count(cloudflare_env):
+    def post(url, headers, payload):
+        return {"success": True, "result": {"data": [[1.0, 0.0]]}}
+
+    with pytest.raises(RuntimeError, match="1 embeddings for 2 texts"):
+        CloudflareEmbedder(post=post).embed(["a", "b"])
+
+
+def test_cloudflare_embedder_requires_credentials(monkeypatch):
+    monkeypatch.delenv("CLOUDFLARE_ACCOUNT_ID", raising=False)
+    monkeypatch.setenv("CLOUDFLARE_API_TOKEN", "tok")
+    with pytest.raises(RuntimeError, match="CLOUDFLARE_ACCOUNT_ID"):
+        CloudflareEmbedder(post=_FakeCloudflare()).embed(["x"])
+
+
+def test_build_embedder_reads_config():
+    embedder = build_embedder({"index": {"embedding_model": "@cf/baai/bge-m3", "batch_size": 8}})
+    assert isinstance(embedder, CloudflareEmbedder)
+    assert embedder.model == "@cf/baai/bge-m3" and embedder.batch_size == 8 and embedder.dimensions is None
+
+
+def test_index_file_is_named_after_the_model(show):
+    assert show.index_file("@cf/baai/bge-m3").name == "bge-m3.db"

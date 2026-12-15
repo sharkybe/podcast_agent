@@ -20,13 +20,13 @@ transcribe:                         # step 2
     beam_size: 5
     keep_audio: false               # true = keep the MP3 in artifacts/<show>/audio/
 
-index:                              # step 3 (needs the OpenAI key in the environment)
-  embedding_model: text-embedding-3-large   # text-embedding-3-small: cheaper, for testing
-  dimensions: null                  # null = native size (3072 large / 1536 small); e.g. 1024 to shrink the index
-  api_key_env: OPEN_AI_API_KEY      # variable holding the key: set in the environment or in .env (gitignored)
+index:                              # step 3 (needs a Cloudflare account ID and API token in the environment)
+  embedding_model: "@cf/baai/bge-m3"   # Cloudflare Workers AI model id; 1024 dims, multilingual; index file: bge-m3.db
+  account_id_env: CLOUDFLARE_ACCOUNT_ID   # variables holding the account ID and an API token with the
+  api_token_env: CLOUDFLARE_API_TOKEN     # "Workers AI" permission: set in the environment or in .env (gitignored)
   chunk_tokens: 400                 # target chunk size, built from whole speaker turns
   overlap_tokens: 80                # tail of the previous chunk repeated at the start of the next
-  batch_size: 96                    # texts per embeddings request
+  batch_size: 32                    # texts per embeddings request
   top_chunks: 30                    # passages retrieved per search, then grouped by episode
   min_score: null                   # drop weaker passages (cosine similarity); null = keep all
 

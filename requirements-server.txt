@@ -1,7 +1,6 @@
 # Hosted answer API (`serve`, Render). Only what the server needs: no Playwright, no bidi.
 PyYAML>=6.0.2
 numpy>=1.26.0
-openai>=1.44.0
 google-genai>=1.0.0
 fastapi>=0.115.0
 uvicorn>=0.30.0

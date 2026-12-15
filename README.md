@@ -28,8 +28,8 @@ export PYTHONPATH=src
 # Step 2: download transcripts (Spotify + optional local Whisper)
 .venv/bin/python -m podcast_skill transcribe --limit 2
 
-# Step 3: embed transcripts (needs OpenAI key in .env)
-# put OPEN_AI_API_KEY=sk-... in .env (gitignored)
+# Step 3: embed transcripts (needs a free Cloudflare account; see "Embedding" below)
+# put CLOUDFLARE_ACCOUNT_ID=... and CLOUDFLARE_API_TOKEN=... in .env (gitignored)
 .venv/bin/python -m podcast_skill index
 
 # Step 4: search (or use the agent — see below)
@@ -52,9 +52,11 @@ Each transcript is split into ~400-token chunks (configurable via `index.chunk_t
 - An 80-token overlap (configurable via `index.overlap_tokens`) repeats the tail of each chunk at the start of the next, preventing boundary cuts.
 
 ### 2. Embedding
-Each chunk text is passed through an embedding model (default: `text-embedding-3-large`, 3072 dimensions). The result is an L2-normalized float32 vector — so a **dot product equals cosine similarity**.
+Each chunk text is passed through **BAAI's bge-m3** (multilingual, 1024 dimensions), run by [Cloudflare Workers AI](https://developers.cloudflare.com/workers-ai/models/bge-m3/) and called over its REST API (`@cf/baai/bge-m3`). The result is an L2-normalized float32 vector — so a **dot product equals cosine similarity**. Questions are embedded the same way at search time.
 
-Embedders follow a simple `Embedder` protocol (`embed(texts) -> np.ndarray`). Currently only OpenAI is implemented; adding another provider (e.g. Gemini, Cohere) means implementing that one class in `src/podcast_skill/embeddings.py`.
+Workers AI's free plan includes 10,000 neurons a day (about 9M bge-m3 tokens); past that, calls fail until the daily reset unless the account is on the paid plan ($0.012 per 1M tokens). Setup: create a free Cloudflare account, copy the account ID, and create an API token with the **Workers AI** permission. Put both in `.env` as `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`.
+
+Embedders follow a simple `Embedder` protocol (`embed(texts) -> np.ndarray`). Adding another provider means implementing that one class in `src/podcast_skill/embeddings.py`.
 
 ### 3. Storage
 Embeddings are stored in **SQLite** — one file per show and model (`artifacts/<show>/index/<model>.db`):
@@ -102,7 +104,7 @@ Once transcripts are indexed, you can answer questions about the podcast in two 
 5. Claude synthesises a final answer, citing every claim as `#id title (date) [m:ss]`.
 
 **Pros:**
-- No additional API costs beyond the OpenAI embedding calls.
+- No additional API costs: the bge-m3 embeddings run on Cloudflare's free tier.
 - Claude can reason about relevance, handle ambiguity, and adapt search queries dynamically.
 - No prompt engineering or API integration required — just follow `SKILL.md`.
 
@@ -182,7 +184,7 @@ GEMINI_API_KEY=AIza...
 | | Option A (Claude) | Option B (Gemini API) |
 |---|---|---|
 | **Setup** | None — just follow SKILL.md | New `ask` command + API key |
-| **Cost** | OpenAI embedding only | Embedding + LLM API calls |
+| **Cost** | Embedding only (free tier) | Embedding + LLM API calls (free tiers) |
 | **Automation** | Interactive agent only | Standalone CLI command |
 | **Flexibility** | Claude adapts queries dynamically | Fixed pipeline (search → answer) |
 | **Best for** | Ad-hoc exploration, complex questions | Scripts, integrations, batch Q&A |
@@ -206,7 +208,7 @@ One file, one section per step:
 - **`paths.artifacts_dir`**: Output directory (default: `artifacts/`).
 - **`discover.search_country`**: iTunes storefront country code.
 - **`transcribe.providers`**: Provider order (default: `[spotify, ivrit]`).
-- **`index.embedding_model`**: Embedding model (default: `text-embedding-3-large`).
+- **`index.embedding_model`**: Workers AI embedding model (default: `@cf/baai/bge-m3`; the index file is named after its last part, `bge-m3.db`).
 - **`index.chunk_tokens`**: Target chunk size (default: 400).
 - **`index.overlap_tokens`**: Overlap between chunks (default: 80).
 - **`index.top_chunks`**: Passages per search (default: 30).
@@ -218,8 +220,9 @@ API keys go in `.env` (gitignored), never in `config.yaml`. The CLI loads `.env`
 Add a class to `src/podcast_skill/embeddings.py` that implements the `Embedder` protocol:
 
 ```python
-class GeminiEmbedder:
-    model: str = "text-embedding-004"
+class MyEmbedder:
+    model: str = "my-model"
+    dimensions = None
     
     def embed(self, texts: Sequence[str]) -> np.ndarray:
         # Return L2-normalized float32 array of shape (len(texts), dim)
@@ -240,7 +243,7 @@ Run the same answers as a live web page and REST API on Render's free plan. See 
 .venv/bin/python -m podcast_skill serve            # open http://127.0.0.1:8000
 ```
 
-Requires `OPEN_AI_API_KEY` and `GEMINI_API_KEY` in `.env`. Data (transcripts + index) lives under
+Requires `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` and `GEMINI_API_KEY` in `.env`. Data (transcripts + index) lives under
 `data/<show>/` — push updates to this repo and redeploy on Render.
 
 ## Agent instructions
