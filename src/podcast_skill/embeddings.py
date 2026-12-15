@@ -6,8 +6,10 @@ called over its REST API. Another provider only has to follow `Embedder`.
 """
 from __future__ import annotations
 
+import http.client
 import json
 import os
+import socket
 import time
 import urllib.error
 import urllib.request
@@ -22,6 +24,9 @@ DEFAULT_ACCOUNT_ENV = "CLOUDFLARE_ACCOUNT_ID"
 DEFAULT_API_TOKEN_ENV = "CLOUDFLARE_API_TOKEN"
 API_URL = "https://api.cloudflare.com/client/v4/accounts/{account}/ai/run/{model}"
 RETRY_STATUSES = {408, 429, 500, 502, 503, 504}
+# Network failures worth retrying: resets and drops (ConnectionError, URLError), timeouts (socket.timeout is
+# not a TimeoutError before Python 3.10) and a response cut off mid-read (http.client.HTTPException).
+NETWORK_ERRORS = (urllib.error.URLError, ConnectionError, TimeoutError, socket.timeout, http.client.HTTPException)
 
 
 class Embedder(Protocol):
@@ -103,7 +108,7 @@ class CloudflareEmbedder:
             try:
                 body = self._post(url, headers, {"text": batch})
                 break
-            except (CloudflareAPIError, urllib.error.URLError, TimeoutError) as error:
+            except (CloudflareAPIError, *NETWORK_ERRORS) as error:
                 status = getattr(error, "status", None)
                 if attempt == self.retries or (status is not None and status not in RETRY_STATUSES):
                     raise

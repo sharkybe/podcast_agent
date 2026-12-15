@@ -194,6 +194,19 @@ def test_cloudflare_embedder_retries_rate_limits_only(cloudflare_env):
         CloudflareEmbedder(post=_FakeCloudflare(fail_with=[401]), sleep=sleeps.append).embed(["x"])
 
 
+def test_cloudflare_embedder_retries_connection_resets(cloudflare_env):
+    calls = []
+
+    def post(url, headers, payload):
+        calls.append(payload)
+        if len(calls) == 1:
+            raise ConnectionResetError(54, "Connection reset by peer")
+        return {"success": True, "result": {"data": [[1.0, 0.0]]}}
+
+    vectors = CloudflareEmbedder(post=post, sleep=lambda s: None).embed(["x"])
+    assert vectors.shape == (1, 2) and len(calls) == 2
+
+
 def test_cloudflare_embedder_rejects_wrong_count(cloudflare_env):
     def post(url, headers, payload):
         return {"success": True, "result": {"data": [[1.0, 0.0]]}}
