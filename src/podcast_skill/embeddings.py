@@ -191,10 +191,14 @@ def _load_local(model: str, quantize: Optional[str], device: Optional[str]) -> A
         folder = root / model.replace("/", "__")
         file_name = f"onnx/model_qint8_{preset}.onnx"
         if not (folder / file_name).exists():
-            exported = SentenceTransformer(model, backend="onnx", device="cpu")
+            exported = SentenceTransformer(model, backend="onnx", device="cpu",
+                                           model_kwargs={"provider": "CPUExecutionProvider"})
             exported.save(str(folder))
             export_dynamic_quantized_onnx_model(exported, preset, str(folder))
-        return SentenceTransformer(str(folder), backend="onnx", device="cpu", model_kwargs={"file_name": file_name})
+        # Plain CPU provider: on a Mac onnxruntime would pick CoreML, which kept growing in memory
+        # (28 GB after 2,000 chunks) and ran slower than the CPU for this model.
+        return SentenceTransformer(str(folder), backend="onnx", device="cpu",
+                                   model_kwargs={"file_name": file_name, "provider": "CPUExecutionProvider"})
     raise ValueError(f"quantize must be one of {QUANTIZATIONS} or None, not {quantize!r}")
 
 
