@@ -55,6 +55,16 @@ ask:                                # free answer path (`ask`), no Claude needed
   expand_thinking_budget: null      # token budget for thinking in the query step (null = model default)
   answer_max_tokens: 4096           # includes Gemini's thinking tokens
   persona: [persona/einat_style.md] # answer in Einat Natan's style as a virtual bot; null = plain host voice
+  mode: agent                       # agent: search first, then Gemini may call tools (agent.py); pipeline: queries -> search -> answer
+  max_turns: 3                      # agent: Gemini calls per question at most; on the last one tools are off
+  max_searches: 2                   # agent: search_transcripts calls per question
+  first_passages: 8                 # agent: passages from the first search (keyword + vector, fused)
+  tool_passages: 6                  # agent: new passages per search_transcripts call
+  keyword_search: true              # agent: SQLite FTS5 keyword index next to the vector index (<index>.db.fts)
+  max_tool_chars: 9000              # agent: cap on one tool result
+  section_max_seconds: 480          # agent: read_section reads at most this much
+  outlines_file: outlines.json      # agent: in the show folder, from `podcast_skill outline`; missing = no outline tool
+  tool_thinking_budget: null        # agent: thinking tokens on turns that offer tools (null = model default)
 
 server:                             # hosted answer API (`serve`, Render): limits reset at midnight Israel time
   data_dir: null                    # show folder (episodes.csv, show.json, index/); env PODCAST_DATA_DIR wins; null = the only show in artifacts/
@@ -63,6 +73,9 @@ server:                             # hosted answer API (`serve`, Render): limit
   follow_ups_per_question: 1
   questions_per_ip_per_day: 30      # so clearing cookies doesn't give unlimited questions
   answers_per_day: 300              # Gemini answers for the whole service; past it, episode lists only
+  gemini_calls_per_day: 450         # Gemini calls for the whole service (free tier: ~500 a day for Flash-Lite)
+  gemini_calls_per_minute: 14       # free tier: ~15 a minute; past it a call waits up to 8 s, else the episode list
+  gemini_timezone: America/Los_Angeles   # Gemini's daily limit resets at midnight Pacific (10:00 in Israel)
   max_question_chars: 300
   timezone: Asia/Jerusalem
   trust_proxy: true                 # client IP from X-Forwarded-For (set by Render)

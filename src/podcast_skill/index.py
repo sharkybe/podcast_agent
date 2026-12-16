@@ -191,6 +191,23 @@ class VectorIndex:
         self.rows = [row[:6] for row in rows]
         self.matrix = np.vstack([np.frombuffer(row[6], dtype=np.float32) for row in rows])
         self.episode_ids = np.array([row[1] for row in rows])
+        self._position = {row[0]: pos for pos, row in enumerate(self.rows)}   # chunk id -> row
+        self._episode_rows: dict[int, list[int]] = {}   # episode id -> rows, in episode order
+        for pos in sorted(range(len(self.rows)), key=lambda p: (self.rows[p][1], self.rows[p][2])):
+            self._episode_rows.setdefault(self.rows[pos][1], []).append(pos)
+
+    @property
+    def searchable_episodes(self) -> set[int]:
+        return set(self._episode_rows)
+
+    def hit(self, chunk_id: int, score: float = 0.0) -> Optional[ChunkHit]:
+        """The chunk with this id, as a hit with the given score (None if unknown)."""
+        pos = self._position.get(chunk_id)
+        return None if pos is None else ChunkHit(*self.rows[pos], score)
+
+    def episode_chunks(self, episode_id: int) -> list[ChunkHit]:
+        """All chunks of one episode, in order (score 0)."""
+        return [ChunkHit(*self.rows[pos], 0.0) for pos in self._episode_rows.get(episode_id, [])]
 
     def search(
         self,
@@ -213,6 +230,21 @@ class VectorIndex:
             chunk_id, episode_id, chunk_index, t_start, t_end, text = self.rows[pos]
             hits.append(ChunkHit(chunk_id, episode_id, chunk_index, t_start, t_end, text, score))
         return hits
+
+
+def stitch(texts: Sequence[str]) -> str:
+    """Join consecutive chunks of one episode into one stretch. Chunks overlap by whole lines (the
+    tail of one repeats at the head of the next), so the repeated lines are dropped."""
+    lines: list[str] = []
+    for text in texts:
+        new = text.split("\n")
+        overlap = 0
+        for size in range(min(len(lines), len(new)), 0, -1):
+            if lines[-size:] == new[:size]:
+                overlap = size
+                break
+        lines.extend(new[overlap:])
+    return "\n".join(lines)
 
 
 def group_by_episode(hits: list[ChunkHit], episodes: dict[int, csvstore.Episode]) -> list[EpisodeHit]:

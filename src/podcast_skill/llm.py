@@ -8,7 +8,8 @@ from __future__ import annotations
 import json
 import os
 import re
-from typing import Any, Optional, Protocol
+from dataclasses import dataclass, field
+from typing import Any, Optional, Protocol, Sequence, Union
 
 from podcast_skill.config import section
 
@@ -21,12 +22,53 @@ class LLMError(RuntimeError):
     """The model could not be reached or gave no usable answer (rate limit, network, bad JSON)."""
 
 
+@dataclass
+class ToolSpec:
+    """A function the model may call: name, what it does, and its arguments as a JSON schema."""
+    name: str
+    description: str
+    parameters: dict[str, Any]
+
+
+@dataclass
+class ToolCall:
+    name: str
+    args: dict[str, Any]
+    id: Optional[str] = None
+
+
+@dataclass
+class ModelReply:
+    """One model turn: text, tool calls, or both. `raw` is the provider's own message, sent back
+    as is in the next turn (Gemini 3 needs the thought signatures it carries)."""
+    text: str
+    tool_calls: list[ToolCall] = field(default_factory=list)
+    raw: Any = None
+
+
+@dataclass
+class ToolResults:
+    """What the tools returned, one text per call, in the order of the calls."""
+    results: list[tuple[ToolCall, str]]
+
+
+Message = Union[str, ModelReply, ToolResults]   # str = a user message
+
+
 class LLM(Protocol):
     model: str
 
     def generate(self, system: str, prompt: str, *, json_output: bool = False,
                  max_output_tokens: int = 2048, thinking_budget: Optional[int] = None) -> str:
         """Return the model's text reply. Raises LLMError on any failure."""
+        ...
+
+    def chat(self, system: str, history: Sequence[Message], tools: Sequence[ToolSpec], *,
+             allow_tools: bool = True, max_output_tokens: int = 2048,
+             thinking_budget: Optional[int] = None) -> ModelReply:
+        """One turn of a conversation with tools. `allow_tools=False` makes the model answer in
+        text (the tools stay declared, so earlier tool calls in the history still make sense).
+        Raises LLMError on any failure."""
         ...
 
 
@@ -63,31 +105,90 @@ class GeminiLLM:
             ))
         return self._client
 
-    def generate(self, system: str, prompt: str, *, json_output: bool = False,
-                 max_output_tokens: int = 2048, thinking_budget: Optional[int] = None) -> str:
-        from google.genai import errors, types
+    def _config(self, system: str, max_output_tokens: int, thinking_budget: Optional[int], **extra: Any):
+        from google.genai import types
 
         kwargs: dict[str, Any] = {
             "system_instruction": system,
             "temperature": self.temperature,
             "max_output_tokens": max_output_tokens,
+            **extra,
         }
-        if json_output:
-            kwargs["response_mime_type"] = "application/json"
         if thinking_budget is not None:
             kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=thinking_budget)
+        return types.GenerateContentConfig(**kwargs)
+
+    def _send(self, contents: Any, config: Any) -> Any:
+        from google.genai import errors
+
         try:
-            response = self._get_client().models.generate_content(
-                model=self.model, contents=prompt, config=types.GenerateContentConfig(**kwargs)
-            )
+            return self._get_client().models.generate_content(model=self.model, contents=contents, config=config)
         except errors.APIError as exc:   # 429 = free-tier rate limit, 5xx = Google side
             raise LLMError(f"Gemini error {exc.code}: {exc.message}") from exc
         except Exception as exc:   # network errors and the like
             raise LLMError(f"Gemini request failed: {exc}") from exc
+
+    def generate(self, system: str, prompt: str, *, json_output: bool = False,
+                 max_output_tokens: int = 2048, thinking_budget: Optional[int] = None) -> str:
+        extra = {"response_mime_type": "application/json"} if json_output else {}
+        response = self._send(prompt, self._config(system, max_output_tokens, thinking_budget, **extra))
         text = response.text or ""
         if not text.strip():
             raise LLMError("Gemini returned an empty reply")
         return text
+
+    def chat(self, system: str, history: Sequence[Message], tools: Sequence[ToolSpec], *,
+             allow_tools: bool = True, max_output_tokens: int = 2048,
+             thinking_budget: Optional[int] = None) -> ModelReply:
+        from google.genai import types
+
+        config = self._config(
+            system, max_output_tokens, thinking_budget,
+            tools=[types.Tool(function_declarations=[
+                types.FunctionDeclaration(name=t.name, description=t.description, parameters_json_schema=t.parameters)
+                for t in tools
+            ])] if tools else None,
+            tool_config=types.ToolConfig(function_calling_config=types.FunctionCallingConfig(
+                mode="AUTO" if allow_tools else "NONE")) if tools else None,
+            automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+        )
+        response = self._send(gemini_contents(history), config)
+        candidates = response.candidates or []
+        content = candidates[0].content if candidates else None
+        parts = (content.parts or []) if content else []
+        text = "".join(p.text for p in parts if p.text and not p.thought)
+        calls = [ToolCall(p.function_call.name or "", dict(p.function_call.args or {}), p.function_call.id)
+                 for p in parts if p.function_call]
+        if not text.strip() and not calls:
+            reason = getattr(candidates[0], "finish_reason", None) if candidates else None
+            raise LLMError(f"Gemini returned an empty reply{f' ({reason})' if reason else ''}")
+        return ModelReply(text, calls, content)
+
+
+def gemini_contents(history: Sequence[Message]) -> list[Any]:
+    """Our messages as Gemini `Content`s. A model turn goes back exactly as Gemini sent it."""
+    from google.genai import types
+
+    contents = []
+    for message in history:
+        if isinstance(message, str):
+            contents.append(types.Content(role="user", parts=[types.Part.from_text(text=message)]))
+        elif isinstance(message, ModelReply):
+            if message.raw is not None:
+                contents.append(message.raw)
+            else:
+                parts = [types.Part.from_text(text=message.text)] if message.text else []
+                parts += [types.Part(function_call=types.FunctionCall(name=c.name, args=c.args, id=c.id))
+                          for c in message.tool_calls]
+                contents.append(types.Content(role="model", parts=parts))
+        elif isinstance(message, ToolResults):
+            contents.append(types.Content(role="user", parts=[
+                types.Part.from_function_response(name=call.name, response={"result": result}, id=call.id)
+                for call, result in message.results
+            ]))
+        else:
+            raise TypeError(f"Unknown message type {type(message).__name__}")
+    return contents
 
 
 def parse_json(text: str) -> Any:

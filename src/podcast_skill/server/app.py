@@ -12,8 +12,10 @@ Limits (all per day, reset at midnight Israel time, settings in config.yaml `ser
 - a user (random id in a cookie) gets `questions_per_day` questions, each with
   `follow_ups_per_question` follow-ups;
 - an IP address gets `questions_per_ip_per_day` questions, so clearing cookies doesn't help much;
-- the whole service writes at most `answers_per_day` answers with Gemini, to stay inside its free
-  tier. Past that, questions still get the list of relevant episodes, without a written answer.
+- the whole service writes at most `answers_per_day` answers with Gemini, and makes at most
+  `gemini_calls_per_day` Gemini calls (counted on the Pacific date, when Google resets the free
+  tier) and `gemini_calls_per_minute` a minute (server/budget.py). Past that, questions still get
+  the list of relevant episodes, without a written answer.
 
 A question whose answer failed (Gemini busy, or the daily budget used up) doesn't count against
 the user. Answers are not cached: every question is a new search.
@@ -45,6 +47,7 @@ from podcast_skill.ask import AskResult, Asker, Turn
 from podcast_skill.config import load_config, load_dotenv, section
 from podcast_skill.embeddings import DEFAULT_MODEL, Embedder, build_embedder
 from podcast_skill.paths import ShowPaths, artifacts_dir
+from podcast_skill.server.budget import CallGovernor, MeteredLLM
 from podcast_skill.server.store import Conversation, Store, build_store
 
 DEFAULTS: dict[str, Any] = {
@@ -54,6 +57,9 @@ DEFAULTS: dict[str, Any] = {
     "follow_ups_per_question": 1,
     "questions_per_ip_per_day": 30,
     "answers_per_day": 300,           # Gemini answers for the whole service (questions + follow-ups)
+    "gemini_calls_per_day": 450,      # model calls for the whole service; the free tier allows about 500
+    "gemini_calls_per_minute": 14,    # the free tier allows about 15
+    "gemini_timezone": "America/Los_Angeles",   # Gemini's daily limit resets at midnight Pacific
     "max_question_chars": 300,
     "timezone": "Asia/Jerusalem",
     "trust_proxy": True,              # take the client IP from X-Forwarded-For (Render sets it)
@@ -188,7 +194,8 @@ def _error(status: int, code: str, message: str, **extra: Any) -> JSONResponse:
 def _public(result: AskResult) -> dict[str, Any]:
     """What the page gets. The internal error text stays in the log."""
     data = result.to_dict()
-    data.pop("error", None)
+    for internal in ("error", "llm_calls", "tools_used"):
+        data.pop(internal, None)
     return data
 
 
@@ -285,13 +292,22 @@ def create_app(config: Optional[dict[str, Any]] = None, *, asker: Optional[Asker
             show_title = show_title or show.get("title")
             host_name = host_name or show.get("author")
             podcast_url = podcast_url or show.get("spotify_show_url")
-        print(f"Loaded {db_file.name}: {len(asker.index.rows)} chunks; {asker.coverage}", file=sys.stderr)
+        print(f"Loaded {db_file.name}: {len(asker.index.rows)} chunks; {asker.coverage}; "
+              f"answers: {asker.settings['mode']} mode"
+              + (f", keyword search {'on' if asker.keyword else 'off'}, {len(asker.outlines)} episode outlines"
+                 if asker.settings["mode"] == "agent" else ""), file=sys.stderr)
     store = store or build_store(os.environ.get("DATABASE_URL"))
     salt = os.environ.get("IP_HASH_SALT") or "podcast-agent"
     def today() -> dt.date:
         return clock().astimezone(tz).date()
 
     store.cleanup(today() - dt.timedelta(days=int(s["keep_days"])))
+    governor = CallGovernor(store, asker.llm.model, int(s["gemini_calls_per_day"]), int(s["gemini_calls_per_minute"]),
+                            s["gemini_timezone"], now=clock)
+    if not isinstance(asker.llm, MeteredLLM):
+        asker.llm = MeteredLLM(asker.llm, governor)
+    else:
+        asker.llm.governor = governor
 
     app = FastAPI(title="Podcast answers", docs_url=None, redoc_url=None)
     app.state.asker, app.state.store, app.state.settings = asker, store, s
@@ -328,10 +344,11 @@ def create_app(config: Optional[dict[str, Any]] = None, *, asker: Optional[Asker
 
     def run(question: str, history: Optional[Turn], use_llm: bool) -> AskResult:
         started = time.monotonic()
-        result = asker.ask(question, history, use_llm=use_llm)
+        result = asker.ask(question, history, use_llm=use_llm, max_llm_calls=governor.left() if use_llm else None)
         status = "fallback: " + result.error if result.fallback else f"{len(result.references)} refs"
+        tools = f", tools: {' '.join(result.tools_used)}" if result.tools_used else ""
         print(f"ask ({'follow-up' if history else 'question'}, {len(question)} chars): {status}, "
-              f"{time.monotonic() - started:.1f}s", file=sys.stderr)
+              f"{result.llm_calls} model calls{tools}, {time.monotonic() - started:.1f}s", file=sys.stderr)
         return result
 
     def fallback_reason(result: AskResult, use_llm: bool) -> Optional[str]:
@@ -419,7 +436,7 @@ def create_app(config: Optional[dict[str, Any]] = None, *, asker: Optional[Asker
             return finish(_error(429, "daily_limit", "No questions left today.", questions_left=0,
                                  resets_at=resets_at()), who)
         budget = [("global", "answers", int(s["answers_per_day"]))]
-        use_llm = store.take(day, budget)
+        use_llm = governor.left() > 0 and store.take(day, budget)
         try:
             result = run(question, None, use_llm)
         except Exception as exc:   # embedding or index failure: nothing was answered
@@ -450,7 +467,7 @@ def create_app(config: Optional[dict[str, Any]] = None, *, asker: Optional[Asker
             return finish(_error(429, "follow_up_used", "This question has no follow-ups left."), who)
         day = today()
         budget = [("global", "answers", int(s["answers_per_day"]))]
-        use_llm = store.take(day, budget)
+        use_llm = governor.left() > 0 and store.take(day, budget)
         try:
             result = run(body.question.strip(), Turn(conv.question, conv.answer), use_llm)
         except Exception as exc:
