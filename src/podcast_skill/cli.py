@@ -78,6 +78,15 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--json", action="store_true", help="Print the results as JSON")
     a.add_argument("--show", help="Show slug under artifacts/ (optional if only one)")
     a.add_argument("--llm-model", help="LLM model, overrides ask.llm_model (e.g. gemini-3.8-flash)")
+    a.add_argument("--mode", choices=["agent", "pipeline"], help="Overrides ask.mode")
+
+    o = sub.add_parser("outline", help="Write episode outlines (summary + sections) for agent mode, one Gemini call per episode")
+    o.add_argument("--limit", type=int, default=100, help="Episodes per run (default 100; the free tier allows ~500 calls a day)")
+    o.add_argument("--episodes", help="Only these episode ids, comma-separated")
+    o.add_argument("--redo", action="store_true", help="Rewrite outlines that already exist")
+    o.add_argument("--pause", type=float, default=8.0, help="Seconds between calls (default 8, for the free tier's tokens-per-minute limit)")
+    o.add_argument("--show", help="Show slug under artifacts/ (optional if only one)")
+    o.add_argument("--llm-model", help="LLM model, overrides ask.llm_model")
 
     p = sub.add_parser("passage", help="Read part of one transcript (more context around a search hit)")
     p.add_argument("episode", type=int, help="Episode id")
@@ -192,6 +201,8 @@ def main(argv: list[str] | None = None) -> int:
         from podcast_skill.llm import build_llm
 
         paths = _show_paths(config, args.show)
+        if args.mode:
+            config.setdefault("ask", {})["mode"] = args.mode
         try:
             asker = ask_step.Asker(config, paths, llm=build_llm(config, args.llm_model))
             results, history = [], None
@@ -208,6 +219,21 @@ def main(argv: list[str] | None = None) -> int:
         if args.html or args.out:
             out = ask_step.write_page(paths, results, asker.llm.model, Path(args.out) if args.out else None)
             print(f"Page written: {out}", file=sys.stderr if args.json else sys.stdout)
+        return 0
+
+    if args.command == "outline":
+        from podcast_skill.llm import build_llm
+        from podcast_skill.outline import build_outlines, outlines_path
+
+        paths = _show_paths(config, args.show)
+        only = [int(x) for x in args.episodes.split(",")] if args.episodes else None
+        try:
+            counts = build_outlines(paths, build_llm(config, args.llm_model), limit=args.limit, only_ids=only,
+                                    redo=args.redo, pause=args.pause)
+        except (FileNotFoundError, RuntimeError, ValueError) as exc:
+            raise SystemExit(f"ERROR: {exc}")
+        print(f"Outlines: {counts['written']} written, {counts['failed']} failed, {counts['already']} already done "
+              f"-> {outlines_path(paths)}")
         return 0
 
     if args.command == "passage":

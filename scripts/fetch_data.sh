@@ -94,4 +94,8 @@ for db in "$show_dir"/index/*.db; do
     exit 1
   fi
 done
+# Keyword index next to each vector index (agent mode), so the server doesn't build it at startup
+for db in "$show_dir"/index/*.db; do
+  PYTHONPATH="$repo_root/src" "$(command -v python || command -v python3)" -m podcast_skill.keyword "$db" || echo "WARNING: no keyword index for $(basename "$db"); the server will try at startup" >&2
+done
 echo "Data ready in data/$(basename "$show_dir"): $(cd "$show_dir/index" && ls -l *.db | awk '{print $NF" ("$5" bytes)"}' | tr '\n' ' ')"
