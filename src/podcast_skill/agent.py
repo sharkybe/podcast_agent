@@ -294,6 +294,56 @@ class AgentRun:
         return "\n".join(lines)
 
 
+_EPISODE_NUMBER = re.compile(r"(?:פרק|episode|ep\.?)\s*(?:מספר|number|no\.?)?\s*#?\s*(\d{1,4})\b", re.IGNORECASE)
+_LATEST = re.compile(r"(?:פרק|פרקים)\s+(?:ה)?אחרו(?:ן|נים)|האחרון של|latest episode|last episode|most recent episode",
+                     re.IGNORECASE)
+_TITLE_NUMBER = re.compile(r"^\s*פרק\s*\d+\s*[-–:]?\s*")
+
+
+def _normalise(text: str) -> str:
+    return " ".join(re.findall(r"\w+", text.lower()))
+
+
+def title_core(title: str) -> str:
+    """The distinctive part of an episode title: "פרק 248 - המבט הדואג" -> "המבט הדואג"; a bonus
+    episode's "<name> - פרק חינם בלעדי..." -> "<name>"."""
+    core = _TITLE_NUMBER.sub("", title)
+    if core == title and " - " in title:
+        core = title.split(" - ")[0]
+    return _normalise(core)
+
+
+def episodes_in_question(question: str, episodes: dict, searchable: set[int], limit: int = 2) -> list[tuple[int, str]]:
+    """Episodes the question names, found in code so the model need not call a tool for them:
+    by number ("פרק 72"), by title, or "the latest episode". Returns (episode id, how it was found)."""
+    found: list[tuple[int, str]] = []
+
+    def add(episode_id: int, how: str) -> None:
+        if episode_id in searchable and all(episode_id != e for e, _ in found):
+            found.append((episode_id, how))
+
+    for match in _EPISODE_NUMBER.finditer(question):
+        number = int(match.group(1))
+        for e in episodes.values():
+            if e.id == number or e.episode_number.strip() == str(number):
+                add(e.id, f"episode number {number} in the question")
+                break
+    text = f" {_normalise(question)} "
+    says_episode = bool(re.search(r"פרק|episode", question, re.IGNORECASE))
+    for e in sorted(episodes.values(), key=lambda e: -len(title_core(e.title or ""))):
+        core = title_core(e.title or "")
+        if len(core) < 5 or (" " not in core and not says_episode):   # one word: only with "episode" nearby
+            continue
+        if f" {core} " in text or f" ה{core} " in text:
+            add(e.id, "its title is in the question")
+    if _LATEST.search(question):
+        dated = sorted((e for e in episodes.values() if e.id in searchable and e.pub_date),
+                       key=lambda e: (e.pub_date, e.id), reverse=True)
+        if dated:
+            add(dated[0].id, "the latest episode with a transcript")
+    return found[:limit]
+
+
 def renumber_passage_markers(answer: str, known: Sequence[str]) -> tuple[str, list[str]]:
     """[P3] markers (also [3] or [P3, P5]) -> [1], [2], ... in order of first use. Unknown ids are
     dropped. Returns the text and the passage ids in reference order."""
@@ -322,9 +372,14 @@ def run_agent(asker: "Asker", question: str, history: Optional[Turn], max_llm_ca
     top = int(s["top_per_query"])
     keyword = asker.keyword
 
+    vectors_of: dict[str, Any] = {}
+
     def search(queries: Sequence[str], episode_id: Optional[int], k: int) -> list[ChunkHit]:
         """Vector search for each query (one embedding request) fused with keyword search."""
-        vectors = asker.embedder.embed(list(queries))
+        missing = [q for q in dict.fromkeys(queries) if q not in vectors_of]
+        if missing:
+            vectors_of.update(zip(missing, asker.embedder.embed(missing)))
+        vectors = [vectors_of[q] for q in queries]
         episode_ids = [episode_id] if episode_id is not None else None
         by_meaning = merge_hits([asker.index.search(v, k, episode_ids=episode_ids) for v in vectors])
         rankings = [[h.chunk_id for h in by_meaning]]
@@ -352,7 +407,23 @@ def run_agent(asker: "Asker", question: str, history: Optional[Turn], max_llm_ca
     prompt = ""
     if history:
         prompt += f"Previous question: {history.question}\nPrevious answer: {history.answer}\n\n"
-    blocks = run.present(first_hits, int(s["first_passages"]))
+    # An episode named in the question (number, title, "the latest"): its own passages come first
+    budget = int(s["first_passages"])
+    named = episodes_in_question(question, asker.episodes, asker.index.searchable_episodes)
+    for episode_id, how in named:
+        own = []
+        intro = [c for c in asker.index.episode_chunks(episode_id)[:1] if (episode_id, c.chunk_index) not in run.shown]
+        if intro:   # how the episode opens usually says what it is about
+            own.append(run.add(episode_id, run.with_next(intro[0]), " (the start of the episode)"))
+        own += run.present(search(texts, episode_id, top), max(2, budget // (2 * len(named))))
+        outline = asker.outlines.get(episode_id)
+        prompt += (f"The question is about {run._episode_header(episode_id)} ({how}). Answer about that episode; "
+                   f"read more of it with read_section{' or episode_outline' if outline else ''} if needed.\n\n")
+        if outline:
+            prompt += run.tool_episode_outline(episode_id) + "\n\n"
+        prompt += "Passages from that episode:\n\n" + "\n\n".join(own) + "\n\n"
+        budget -= len(own)
+    blocks = run.present(first_hits, max(1, budget))
     prompt += PASSAGES_FOUND + "\n\n" + ("\n\n".join(blocks) or "(none found)") + f"\n\nQuestion: {question}"
 
     messages: list = [prompt]

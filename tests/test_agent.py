@@ -379,3 +379,40 @@ def test_governor_refuses_a_long_wait_and_gives_the_call_back():
     with pytest.raises(LLMError, match="per-minute"):
         governor.acquire()
     assert governor.left() == 9
+
+
+# ---------------------------------------------------------------- episodes named in the question
+
+
+def _episodes():
+    from podcast_skill.episodes_csv import Episode
+
+    rows = [(27, "פרק 27 - פחדים", "27", "2019-01-01"), (237, "פרק 237 - למה צריך לתקן אותי", "237", "2026-06-01"),
+            (248, "פרק  248  - המבט הדואג", "248", "2026-10-20"), (249, "פרק 249 - הפציעות שלנו", "249", "2026-11-01"),
+            (250, "כשאמא ואבא רבים -  פרק חינם בלעדי למאזיני הפודקאסט", "", "2026-11-03"),
+            (252, "פרק בונוס בלי תמלול", "", "2026-11-05")]
+    return {i: Episode(id=i, title=t, episode_number=n, pub_date=d) for i, t, n, d in rows}
+
+
+def test_episodes_in_question():
+    from podcast_skill.agent import episodes_in_question
+
+    episodes, searchable = _episodes(), {27, 237, 248, 249, 250}
+    find = lambda q: episodes_in_question(q, episodes, searchable)  # noqa: E731
+    assert [e for e, _ in find("מה אמרו בפרק המבט הדואג?")] == [248]
+    assert [e for e, _ in find("על מה דיברו בפרק האחרון?")] == [250]       # 252 has no transcript
+    assert [e for e, _ in find("מה היה בפרק 237")] == [237]
+    assert [e for e, _ in find("what was episode 249 about?")] == [249]
+    assert [e for e, _ in find("כשאמא ואבא רבים, מה עושים?")] == [250]
+    assert find("הילד שלי מלא פחדים בלילה") == []        # one-word title, no "episode": not a match
+    assert [e for e, _ in find("בפרק פחדים, מה אמרו?")] == [27]
+    assert find("איך מתמודדים עם התקפי זעם?") == []
+
+
+def test_named_episode_passages_come_first(agent_show):
+    llm = ScriptedLLM(answer("ok [P1]"))
+    result = make(agent_show, llm).ask("what was episode 2 about?")
+    prompt = first_prompt(llm)
+    assert prompt.startswith('The question is about Episode #2 "Episode 2"')
+    assert "[P1] Episode #2" in prompt and "(the start of the episode)" in prompt
+    assert result.references[0].episode_id == 2
