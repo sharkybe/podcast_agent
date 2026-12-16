@@ -56,7 +56,8 @@ When to use tools:
 - Ask for several tools in one turn when you need several. You have {turns} turns in all; on the last
   one tools are off and you must answer.
 
-Write the final answer as plain text (not JSON). Rules for the answer:
+Write the final answer as plain text (not JSON). Hebrew words in Hebrew letters only: never mix Latin
+or Arabic letters into a Hebrew word. Rules for the answer:
 """
 
 OUTLINE_HINT = """
@@ -297,7 +298,7 @@ class AgentRun:
 _EPISODE_NUMBER = re.compile(r"(?:פרק|episode|ep\.?)\s*(?:מספר|number|no\.?)?\s*#?\s*(\d{1,4})\b", re.IGNORECASE)
 _LATEST = re.compile(r"(?:פרק|פרקים)\s+(?:ה)?אחרו(?:ן|נים)|האחרון של|latest episode|last episode|most recent episode",
                      re.IGNORECASE)
-_TITLE_NUMBER = re.compile(r"^\s*פרק\s*\d+\s*[-–:]?\s*")
+_TITLE_AFTER_NUMBER = re.compile(r"פרק\s*\d+\s*[-–:.]?\s*(\S.*)$")
 
 
 def _normalise(text: str) -> str:
@@ -305,11 +306,16 @@ def _normalise(text: str) -> str:
 
 
 def title_core(title: str) -> str:
-    """The distinctive part of an episode title: "פרק 248 - המבט הדואג" -> "המבט הדואג"; a bonus
-    episode's "<name> - פרק חינם בלעדי..." -> "<name>"."""
-    core = _TITLE_NUMBER.sub("", title)
-    if core == title and " - " in title:
+    """The distinctive part of an episode title: "פרק 248 - המבט הדואג" -> "המבט הדואג"; the older
+    "<show>. <hosts> - פרק 66 - לשחרר שליטה" -> "לשחרר שליטה"; a bonus episode's
+    "<name> - פרק חינם בלעדי..." -> "<name>"."""
+    numbered = _TITLE_AFTER_NUMBER.search(title)
+    if numbered:
+        core = numbered.group(1)
+    elif " - " in title:
         core = title.split(" - ")[0]
+    else:
+        core = title
     return _normalise(core)
 
 
@@ -337,10 +343,11 @@ def episodes_in_question(question: str, episodes: dict, searchable: set[int], li
         if f" {core} " in text or f" ה{core} " in text:
             add(e.id, "its title is in the question")
     if _LATEST.search(question):
+        # numbered episodes first: the newest item in the feed is sometimes a short bonus or promo
         dated = sorted((e for e in episodes.values() if e.id in searchable and e.pub_date),
-                       key=lambda e: (e.pub_date, e.id), reverse=True)
+                       key=lambda e: (bool(e.episode_number.strip()), e.pub_date, e.id), reverse=True)
         if dated:
-            add(dated[0].id, "the latest episode with a transcript")
+            add(dated[0].id, "the latest numbered episode with a transcript")
     return found[:limit]
 
 

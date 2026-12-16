@@ -390,17 +390,20 @@ def _episodes():
     rows = [(27, "פרק 27 - פחדים", "27", "2019-01-01"), (237, "פרק 237 - למה צריך לתקן אותי", "237", "2026-06-01"),
             (248, "פרק  248  - המבט הדואג", "248", "2026-10-20"), (249, "פרק 249 - הפציעות שלנו", "249", "2026-11-01"),
             (250, "כשאמא ואבא רבים -  פרק חינם בלעדי למאזיני הפודקאסט", "", "2026-11-03"),
-            (252, "פרק בונוס בלי תמלול", "", "2026-11-05")]
+            (252, "פרק בונוס בלי תמלול", "", "2026-11-05"),
+            (66, "אמא אמא. עינת נתן והילה קורח - פרק 66 - לשחרר שליטה", "66", "2020-05-01"),
+            (253, "להיוולד מתוך מגלשה ירוקה - פרק בונוס", "", "2026-11-06")]
     return {i: Episode(id=i, title=t, episode_number=n, pub_date=d) for i, t, n, d in rows}
 
 
 def test_episodes_in_question():
     from podcast_skill.agent import episodes_in_question
 
-    episodes, searchable = _episodes(), {27, 237, 248, 249, 250}
+    episodes, searchable = _episodes(), {27, 66, 237, 248, 249, 250, 253}
     find = lambda q: episodes_in_question(q, episodes, searchable)  # noqa: E731
     assert [e for e, _ in find("מה אמרו בפרק המבט הדואג?")] == [248]
-    assert [e for e, _ in find("על מה דיברו בפרק האחרון?")] == [250]       # 252 has no transcript
+    assert [e for e, _ in find("על מה דיברו בפרק האחרון?")] == [249]       # numbered beats a newer bonus
+    assert [e for e, _ in find("מה אמרו על לשחרר שליטה?")] == [66]          # older "<show> - פרק N - <topic>" title
     assert [e for e, _ in find("מה היה בפרק 237")] == [237]
     assert [e for e, _ in find("what was episode 249 about?")] == [249]
     assert [e for e, _ in find("כשאמא ואבא רבים, מה עושים?")] == [250]
