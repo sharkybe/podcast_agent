@@ -16,11 +16,12 @@ and dark theme and no build step or outside scripts. It looks like a chat with t
   transcripts, and the number of searchable episodes;
 - a message box pinned to the bottom (Enter sends, Shift+Enter is a new line) with a character
   counter and "questions left today: 7 of 10";
-- every question is a new, independent search: no history is sent and the page offers no
-  follow-ups (the follow-up endpoint stays in the API, unused by the page). Questions and answers
-  stack in the chat so people can keep asking;
-- each answer is a host message with `[n]` markers linking to its sources (episode, title, date,
-  time and a Spotify link; no transcript text) and a copy button that copies the answer and its
+- a running conversation: each message is answered with the ones before it in mind ("and for a
+  teenager?", "tell me more about that episode"). "New conversation" in the header starts over, and
+  so does reloading the page;
+- each answer is a host message whose markers are episode numbers, `[34]`, or `[34A]` and `[34B]` for two
+  moments of one episode. They link to its sources (title, date, time and a Spotify link that opens at
+  that time; no transcript text) and a copy button that copies the answer and its
   sources as plain text;
 - a notice instead of an answer when Gemini is busy or the daily budget is used up, with the most
   relevant episodes;
@@ -37,25 +38,30 @@ inserted as text, never as HTML.
 
 | Method and path | Body | Returns |
 | --- | --- | --- |
-| `POST /api/ask` | `{"question": "..."}` | `id`, `answer` (null on fallback), `references`, `fallback`, `fallback_reason`, `questions_left`, `follow_ups_left`, `coverage` |
-| `POST /api/ask/{id}/follow-up` | `{"question": "..."}` | the same fields, for the one follow-up |
-| `GET /api/limits` | | `questions_left`, `questions_per_day`, `follow_ups_per_question`, `max_question_chars`, `resets_at` |
+| `POST /api/ask` | `{"question": "...", "conversation_id": "..."}` | `conversation_id`, `answer` (null on fallback), `references`, `fallback`, `fallback_reason`, `questions_left`, `coverage` |
+| `GET /api/limits` | | `questions_left`, `questions_per_day`, `max_question_chars`, `resets_at` |
 | `GET /health` | | `{"status": "ok", ...}` for Render's health check |
 
-References hold episode number, title, date, time and Spotify link. Transcript text is never returned.
+To continue a conversation, send back the `conversation_id` of the last answer. Without one, or with one
+that has expired or belongs to another browser, the question starts a new conversation and the answer
+has a new id. The server keeps each question and answer for `keep_days` (3) and gives the model the last 6
+(`ask.history_turns`). Every question is still a new search, run both on its own words and together
+with the two questions before it.
+
+References hold a label (the marker in the answer), episode number, title, date, time and a Spotify link
+to that time (`?t=<seconds>`). Transcript text is never returned.
 
 Errors are JSON `{"error": code, "message": ...}`: `400 empty_question` / `question_too_long`,
-`404 not_found` (unknown id, or another browser's question), `429 daily_limit` / `follow_up_used`,
+`429 daily_limit`,
 `503 unavailable` (search failed, e.g. Cloudflare down; nothing is counted).
 
 ## Limits
 
 Set in `config.yaml` under `server:`. All reset at midnight Israel time, except the Gemini call count (midnight Pacific).
 
-- 10 questions a day per user. The user is a random id in an `HttpOnly` cookie.
+- 10 questions a day per user. Every message in a conversation is one. The user is a random id in an `HttpOnly` cookie.
 - 30 questions a day per IP (IPs are stored only as salted hashes; IPv6 is grouped by /64), so
   clearing cookies doesn't give unlimited questions.
-- 1 follow-up per question. Follow-ups don't count as questions.
 - 300 Gemini answers a day for the whole service, and 450 Gemini calls (`gemini_calls_per_day`):
   an answer takes 1 to 3 calls in agent mode, 2 in pipeline mode. The calls are counted on the
   Pacific date, because Google's free-tier day resets at midnight Pacific (10:00 in Israel). Past
@@ -66,7 +72,7 @@ Set in `config.yaml` under `server:`. All reset at midnight Israel time, except 
   past it waits up to 8 seconds for a free slot, else the answer falls back to the episode list.
 - Questions up to 300 characters.
 - When Gemini fails (busy, rate limit), the result lists episodes (`fallback_reason: llm_unavailable`)
-  and neither the question nor the follow-up is counted.
+  and the question is not counted.
 - Answers are not cached: every question is a new search and a new Gemini call. (An earlier
   `answer_cache` table is dropped when the server starts.)
 

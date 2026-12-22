@@ -55,6 +55,7 @@ ask:                                # free answer path (`ask`), no Claude needed
   expand_thinking_budget: null      # token budget for thinking in the query step (null = model default)
   answer_max_tokens: 4096           # includes Gemini's thinking tokens
   persona: [persona/einat_style.md] # answer in Einat Natan's style as a virtual bot; null = plain host voice
+  history_turns: 6                  # earlier questions and answers of the conversation sent to the model
   mode: agent                       # agent: search first, then Gemini may call tools (agent.py); pipeline: queries -> search -> answer
   max_turns: 3                      # agent: Gemini calls per question at most; on the last one tools are off
   max_searches: 2                   # agent: search_transcripts calls per question
@@ -69,8 +70,7 @@ ask:                                # free answer path (`ask`), no Claude needed
 server:                             # hosted answer API (`serve`, Render): limits reset at midnight Israel time
   data_dir: null                    # show folder (episodes.csv, show.json, index/); env PODCAST_DATA_DIR wins; null = the only show in artifacts/
   index_file: null                  # file in <data_dir>/index/; null = the smallest one (the compact copy)
-  questions_per_day: 10             # per user (random id in a cookie)
-  follow_ups_per_question: 1
+  questions_per_day: 10             # per user (random id in a cookie); every message in a conversation is one
   questions_per_ip_per_day: 30      # so clearing cookies doesn't give unlimited questions
   answers_per_day: 300              # Gemini answers for the whole service; past it, episode lists only
   gemini_calls_per_day: 450         # Gemini calls for the whole service (free tier: ~500 a day for Flash-Lite)

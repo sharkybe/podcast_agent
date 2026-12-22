@@ -116,10 +116,14 @@ The website runs on Render and loads the vectors into memory when it starts. `as
 | Check daily limits | 10 questions per person and 30 per IP address. For the whole service, 300 written answers and 450 Gemini calls. Counters are in Postgres. | [`server/app.py`](../src/podcast_skill/server/app.py), [`server/budget.py`](../src/podcast_skill/server/budget.py), [`server/store.py`](../src/podcast_skill/server/store.py) |
 | Embed | The question is turned into a vector with the same model as the index. | [`embeddings.py`](../src/podcast_skill/embeddings.py) |
 | Search two ways | By meaning (vectors) and by words (a SQLite FTS5 index, good for names and rare words). The two rankings are combined. | [`index.py`](../src/podcast_skill/index.py), [`keyword.py`](../src/podcast_skill/keyword.py) |
-| Named episode? | If the question names an episode by number or title, or asks for the latest, that episode's passages go first. | [`agent.py`](../src/podcast_skill/agent.py) |
+| Named episode? | If the question names an episode by number or title, asks for the latest, or means one from the conversation ("that episode"), that episode's passages go first. | [`agent.py`](../src/podcast_skill/agent.py) |
 | Pick passages | Takes the best 8, each with the chunk that follows it. | [`agent.py`](../src/podcast_skill/agent.py) |
 | Answer | Gemini is told to answer only from what it was shown, in the host's style, and to mark its sources. | [`agent.py`](../src/podcast_skill/agent.py), [`einat_style.md`](../persona/einat_style.md) |
-| Link sources | Matches each mark to its episode, date, time and Spotify link. The transcript text itself is never sent to the page. | [`agent.py`](../src/podcast_skill/agent.py) |
+| Link sources | Turns each mark into its episode number (`[34]`, or `[34A]` and `[34B]` for two moments of one episode), with the date, time and a Spotify link that opens at that time. The transcript text itself is never sent to the page. | [`agent.py`](../src/podcast_skill/agent.py) |
+
+### Conversations
+
+The chat page sends the conversation's id with each question. The server keeps the questions and answers in Postgres for 3 days and shows Gemini the last 6 (`ask.history_turns`). The first search runs on the new question alone and again together with the two questions before it, and each gets half of the first passages. Every message counts as one of the day's questions.
 
 ### Tools Gemini can call
 

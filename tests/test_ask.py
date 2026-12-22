@@ -2,7 +2,9 @@ import json
 
 import pytest
 
-from podcast_skill.ask import Asker, Turn, format_result, merge_hits, renumber_citations, render_page
+from podcast_skill.ask import (
+    Asker, Reference, Turn, format_result, label_references, merge_hits, renumber_citations, render_page, spotify_link,
+)
 from podcast_skill.index import ChunkHit, index_show
 from podcast_skill.llm import LLMError, parse_json
 
@@ -80,12 +82,12 @@ def test_expand_failure_still_answers_with_the_question_alone(config, indexed):
     assert result.queries == []
 
 
-def test_follow_up_sends_previous_exchange(config, indexed):
+def test_later_question_sends_the_conversation(config, indexed):
     paths, embedder = indexed
     llm = FakeLLM()
-    Asker(config, paths, embedder=embedder, llm=llm).ask("and sleep?", Turn("what about food?", "Food [1]."))
+    Asker(config, paths, embedder=embedder, llm=llm).ask("and sleep?", [Turn("what about food?", "Food.")])
     for _, prompt in llm.prompts:
-        assert "Previous question: what about food?" in prompt
+        assert "Listener: what about food?\nYou: Food." in prompt
 
 
 def test_not_covered_answer_has_no_references(config, indexed):
@@ -99,6 +101,27 @@ def test_renumber_citations_drops_unknown_and_renumbers_in_order():
     text, order = renumber_citations("A [3]. B [1, 9]. C [3].", cited=[1, 3, 5], n_passages=5)
     assert text == "A [1]. B [2]. C [1]."
     assert order == [3, 1, 5]   # 5 was cited without a marker: listed last
+
+
+def test_references_are_labelled_by_episode_number():
+    refs = [Reference("", e, f"E{e}", "", t) for e, t in [(34, 100), (10, 5), (34, 200), (34, 100)]]
+    text, listed = label_references("A [1]. B [2, 3]. C [4, 1]. D [3].", refs)
+    assert text == "A [34A]. B [10, 34B]. C [34A]. D [34B]."
+    assert [(r.label, r.t_start) for r in listed] == [("34A", 100), ("34B", 200), ("10", 5)]
+
+
+def test_markers_with_letters_are_dropped_from_the_conversation():
+    from podcast_skill.ask import AskResult
+
+    result = AskResult("q", "q", [], "A [34A, 10]. B [34B].", [Reference("34A", 34, "E", "", 100)])
+    assert Turn.after(result).answer.startswith("A. B.\n(Sources: episode #34")
+
+
+def test_spotify_link_opens_at_the_moment():
+    assert spotify_link("https://open.spotify.com/episode/x", 134) == "https://open.spotify.com/episode/x?t=134"
+    assert spotify_link("https://open.spotify.com/episode/x?si=1", 134).endswith("?si=1&t=134")
+    assert spotify_link("https://open.spotify.com/episode/x", 0) == "https://open.spotify.com/episode/x"
+    assert spotify_link("", 134) == ""
 
 
 def test_merge_hits_keeps_best_score_per_chunk():
@@ -122,7 +145,7 @@ def test_render_page_escapes_and_shows_references(config, indexed):
     page = render_page([result], "Demo", "fake-llm")
     assert "<script>" not in page and "&lt;script&gt;" in page
     assert "&lt;b&gt;food&lt;/b&gt;" in page
-    assert "#1 Episode 1" in page
+    assert "[1]</bdi> Episode 1" in page
     assert "food food food" not in page
 
 
@@ -133,8 +156,25 @@ def test_follow_up_after_a_failed_answer_keeps_the_topic(config, indexed):
     assert first.fallback
     llm = FakeLLM()
     asker.llm = llm
-    asker.ask("and for kids?", Turn.after(first))
-    assert "Previous question: what about food?" in llm.prompts[0][1]
+    asker.ask("and for kids?", [Turn.after(first)])
+    assert "Listener: what about food?" in llm.prompts[0][1]
+
+
+def test_turn_after_names_the_sources_instead_of_markers(config, indexed):
+    paths, embedder = indexed
+    turn = Turn.after(Asker(config, paths, embedder=embedder, llm=FakeLLM()).ask("food?"))
+    assert turn.answer == 'They talk about food.\n(Sources: episode #1 "Episode 1" at 0:00)'
+
+
+def test_only_the_last_turns_are_sent(config, indexed):
+    paths, embedder = indexed
+    config["ask"] = {"history_turns": 2}
+    llm = FakeLLM()
+    history = [Turn(f"question {i}", f"answer {i}") for i in range(4)]
+    Asker(config, paths, embedder=embedder, llm=llm).ask("and now?", history)
+    prompt = llm.prompts[-1][1]
+    assert "question 1" not in prompt
+    assert prompt.index("question 2") < prompt.index("question 3") < prompt.index("and now?")
 
 
 def test_build_llm_notes_a_model_outside_free_models(capsys):

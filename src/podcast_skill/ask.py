@@ -5,8 +5,8 @@
 
 It mirrors what SKILL.md step 4 asks Claude to do, in at most two LLM calls:
 
-1. The LLM rewrites the question into a few Hebrew search queries (and, for a follow-up, into a
-   question that stands on its own).
+1. The LLM rewrites the question into a few Hebrew search queries (and, later in a conversation,
+   into a question that stands on its own).
 2. The original question and the queries are embedded in one request, with the same model as
    the index.
 3. Each vector is searched; hits are merged by chunk (best score wins) and the best chunks,
@@ -26,7 +26,7 @@ import re
 import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Optional, Sequence
 
 import numpy as np
 
@@ -39,12 +39,15 @@ from podcast_skill.keyword import KeywordIndex
 from podcast_skill.llm import LLM, LLMError, build_llm, parse_json
 from podcast_skill.paths import ShowPaths
 
+if TYPE_CHECKING:
+    from podcast_skill.agent import Passage
+
 EXPAND_SYSTEM = """\
 You write search queries for a semantic search over automatic transcripts of a Hebrew podcast.
 
 Return JSON: {{"question": "...", "queries": ["...", ...]}}
 - "question": the user's question, rewritten so it stands on its own (resolve "it", "that episode"
-  and the like from the previous exchange, if one is given). Keep the user's language.
+  and the like from the conversation so far, if one is given). Keep the user's language.
 - "queries": exactly {n} short search queries in Hebrew. Use different wordings and synonyms of the
   topic, the way people say it in spoken Hebrew, not a word-for-word translation of the question.
   For example, for eating disorders: "הפרעות אכילה", "אכילה רגשית", "דיאטה וגוף".
@@ -96,6 +99,7 @@ DEFAULTS = {
     "expand_thinking_budget": None,
     "answer_max_tokens": 4096,
     "persona": None,
+    "history_turns": 6,              # earlier questions and answers of the conversation sent to the model
     # agent mode: search first, then the model may call tools (see agent.py)
     "mode": "pipeline",              # "agent" or "pipeline" (the fixed expand -> search -> answer)
     "max_turns": 3,                  # model calls per question at most; the last one must answer
@@ -139,16 +143,18 @@ def build_answer_system(settings: dict[str, Any], base: str = ANSWER_SYSTEM) -> 
     return "\n\n".join(parts)
 
 _MARKER = re.compile(r"\[(\d+(?:\s*,\s*\d+)*)\]")
+_LABELS = re.compile(r"\[\d+[A-Z]?(?:\s*,\s*\d+[A-Z]?)*\]")   # the same in a finished answer: [34] or [34A, 10]
 
 
 @dataclass
 class Reference:
-    number: int            # the marker number used in the answer text ([1], [2], ...)
+    label: str             # its marker in the answer: the episode number, "34", or "34A", "34B" for
+                           # several moments of one episode ("" in a fallback list)
     episode_id: int
     title: str
     pub_date: str
     t_start: int
-    spotify_url: str = ""
+    spotify_url: str = ""  # opens at t_start
 
     @property
     def time(self) -> str:
@@ -177,15 +183,45 @@ class AskResult:
 
 @dataclass
 class Turn:
-    """A previous exchange, for follow-ups."""
+    """An earlier question and answer of the same conversation."""
     question: str
-    answer: str
+    answer: str      # as the model sees it later: no [1] markers, the sources named at the end
 
     @classmethod
     def after(cls, result: "AskResult") -> "Turn":
-        """The exchange a follow-up builds on. Without a written answer the follow-up still gets
-        the question, so it keeps the topic."""
-        return cls(result.standalone_question, result.answer or "(no answer was given)")
+        """The exchange as the next question sees it. The [1] markers are dropped, because numbers
+        mean other passages next time; the sources are named instead, so "that episode" can be found.
+        Without a written answer the question is still kept, so the topic is."""
+        if not result.answer:
+            return cls(result.standalone_question, "(no answer was given)")
+        answer = re.sub(r"[ \t]*" + _LABELS.pattern, "", result.answer)
+        sources = "; ".join(f"episode #{r.episode_id} \"{r.title}\" at {r.time}" for r in result.references)
+        return cls(result.standalone_question, answer + (f"\n(Sources: {sources})" if sources else ""))
+
+
+CONVERSATION_RULES = """\
+This is a later message in the same chat, so answer it as one:
+- Resolve "it", "that", "that episode" and the like from the conversation. If the message changes the
+  subject, answer the new subject and leave the old one.
+- Do not greet again or repeat what you already said; build on it. Start with the answer itself: no
+  opening sentence of sympathy ("אני מבינה...") and no closing wish ("אני מקווה ש..."). A short or
+  narrow message gets a short answer, and a thank-you gets a sentence.
+- You may refer to your earlier answers, but anything new must come from the passages below. Say that
+  something is from an episode only when it is in a passage of that same episode.
+"""
+
+
+def conversation_text(history: Sequence[Turn], rules: str = CONVERSATION_RULES) -> str:
+    """The conversation so far, for the top of a prompt ("" on the first question)."""
+    if not history:
+        return ""
+    turns = "\n\n".join(f"Listener: {t.question}\nYou: {t.answer}" for t in history)
+    return f"The conversation so far:\n\n{turns}\n\n{rules}\n"
+
+
+def in_context(question: str, history: Sequence[Turn]) -> str:
+    """The question with the two before it: what "and for a teenager?" needs for a useful search."""
+    return " ".join([*(t.question for t in history[-2:]), question])
 
 
 def _settings(config: dict[str, Any]) -> dict[str, Any]:
@@ -196,13 +232,10 @@ def _settings(config: dict[str, Any]) -> dict[str, Any]:
 # ---------------------------------------------------------------- steps
 
 
-def expand_question(llm: LLM, question: str, history: Optional[Turn], n: int,
+def expand_question(llm: LLM, question: str, history: Sequence[Turn], n: int,
                     thinking_budget: Optional[int] = None) -> tuple[str, list[str]]:
     """Step 1: standalone question + n Hebrew search queries."""
-    prompt = ""
-    if history:
-        prompt += f"Previous question: {history.question}\nPrevious answer: {history.answer}\n\n"
-    prompt += f"Question: {question}"
+    prompt = conversation_text(history, rules="") + f"Question: {question}"
     data = parse_json(llm.generate(EXPAND_SYSTEM.format(n=n), prompt, json_output=True,
                                    max_output_tokens=1024, thinking_budget=thinking_budget))
     if not isinstance(data, dict):
@@ -248,15 +281,22 @@ def build_context(index: VectorIndex, hits: Sequence[ChunkHit], episodes: dict[i
     return "\n\n".join(parts), used
 
 
-def _reference(number: int, hit: ChunkHit, episodes: dict[int, csvstore.Episode]) -> Reference:
+def spotify_link(url: str, seconds: int) -> str:
+    """An episode link that starts playing at a moment."""
+    if not url or seconds <= 0:
+        return url
+    return f"{url}{'&' if '?' in url else '?'}t={int(seconds)}"
+
+
+def _reference(hit: "ChunkHit | Passage", episodes: dict[int, csvstore.Episode]) -> Reference:
     episode = episodes.get(hit.episode_id)
     return Reference(
-        number=number,
+        label="",
         episode_id=hit.episode_id,
         title=episode.title if episode else f"episode {hit.episode_id}",
         pub_date=episode.pub_date if episode else "",
         t_start=hit.t_start,
-        spotify_url=episode.spotify_url if episode else "",
+        spotify_url=spotify_link(episode.spotify_url, hit.t_start) if episode else "",
     )
 
 
@@ -290,6 +330,25 @@ def renumber_citations(answer: str, cited: Sequence[Any], n_passages: int) -> tu
     return text.strip(), order
 
 
+def label_references(answer: str, references: Sequence[Reference]) -> tuple[str, list[Reference]]:
+    """Markers [1], [2], ... (positions in `references`) -> episode numbers: [34], or [34A] and [34B]
+    when an episode is cited at more than one moment. The same moment twice is one reference, and
+    the moments of an episode are listed together."""
+    moments: dict[int, dict[int, Reference]] = {}   # episode -> start -> reference, in order of first use
+    for ref in references:
+        moments.setdefault(ref.episode_id, {}).setdefault(ref.t_start, ref)
+    for episode_id, by_start in moments.items():
+        for i, ref in enumerate(by_start.values()):
+            ref.label = f"{episode_id}{chr(ord('A') + i)}" if len(by_start) > 1 else str(episode_id)
+
+    def replace(match: re.Match) -> str:
+        cited = [references[int(n) - 1] for n in match.group(1).split(",")]
+        labels = [moments[r.episode_id][r.t_start].label for r in cited]
+        return f"[{', '.join(dict.fromkeys(labels))}]"
+
+    return _MARKER.sub(replace, answer), [r for by_start in moments.values() for r in by_start.values()]
+
+
 def _fallback_references(hits: Sequence[ChunkHit], episodes: dict[int, csvstore.Episode], limit: int) -> list[Reference]:
     """Best hit of each of the top episodes, for when there is no written answer."""
     refs: list[Reference] = []
@@ -298,7 +357,7 @@ def _fallback_references(hits: Sequence[ChunkHit], episodes: dict[int, csvstore.
         if hit.episode_id in seen:
             continue
         seen.add(hit.episode_id)
-        refs.append(_reference(len(refs) + 1, hit, episodes))
+        refs.append(_reference(hit, episodes))
         if len(refs) >= limit:
             break
     return refs
@@ -339,15 +398,18 @@ class Asker:
                     print(f"Keyword search is off: {exc!r}", file=sys.stderr)
             self.outlines = load_outlines(paths.root / str(self.settings["outlines_file"]))
 
-    def ask(self, question: str, history: Optional[Turn] = None, use_llm: bool = True,
+    def ask(self, question: str, history: Sequence[Turn] = (), use_llm: bool = True,
             max_llm_calls: Optional[int] = None) -> AskResult:
-        """`use_llm=False` skips the LLM and returns the episode list only (the hosted service does
+        """`history` is the conversation so far, oldest first; the last `ask.history_turns` are used.
+        `use_llm=False` skips the LLM and returns the episode list only (the hosted service does
         this once its daily Gemini budget is spent). `max_llm_calls` caps the model calls (what is
         left of the daily budget): with 1, the pipeline skips its query step and the agent its tools."""
         question = question.strip()
         if not question:
             raise ValueError("Question cannot be empty")
         s = self.settings
+        keep = int(s["history_turns"])
+        history = list(history)[-keep:] if keep > 0 else []
         if use_llm and max_llm_calls is not None and max_llm_calls < 1:
             use_llm = False
         if use_llm and s["mode"] == "agent":
@@ -356,14 +418,14 @@ class Asker:
             return run_agent(self, question, history, max_llm_calls)
 
         if not use_llm:
-            vectors = self.embedder.embed([question])
-            hits = self.index.search(vectors[0], int(s["top_per_query"]))
+            vectors = self.embedder.embed(list(dict.fromkeys([question, in_context(question, history)])))
+            hits = merge_hits([self.index.search(v, int(s["top_per_query"])) for v in vectors])
             result = AskResult(question, question, [], None, coverage=self.coverage)
             return self._fallback(result, hits, "The daily answer budget is used up")
 
         # 1. expand (on failure, search with the question alone and still try to answer)
         calls = 0
-        standalone, queries = question, []
+        standalone, queries = question, [in_context(question, history)] if history else []
         if max_llm_calls is None or max_llm_calls >= 2:
             calls += 1
             try:
@@ -382,9 +444,7 @@ class Asker:
         # 4. answer
         context, used = build_context(self.index, hits, self.episodes, int(s["context_chunks"]),
                                       bool(s["neighbours"]), int(s["max_context_chars"]))
-        prompt = ""
-        if history:
-            prompt += f"Previous question: {history.question}\nPrevious answer: {history.answer}\n\n"
+        prompt = conversation_text(history)
         prompt += f"Passages:\n\n{context}\n\nQuestion: {standalone}"
         try:
             data = parse_json(self.llm.generate(self.answer_system, prompt, json_output=True,
@@ -396,8 +456,8 @@ class Asker:
 
         # 5. references
         answer, order = renumber_citations(str(data["answer"]), data.get("cited") or [], len(used))
-        result.answer = answer
-        result.references = [_reference(n, used[p - 1], self.episodes) for n, p in enumerate(order, start=1)]
+        result.answer, result.references = label_references(
+            answer, [_reference(used[p - 1], self.episodes) for p in order])
         return result
 
     def _fallback(self, result: AskResult, hits: Sequence[ChunkHit], error: str) -> AskResult:
@@ -422,15 +482,15 @@ def format_result(result: AskResult) -> str:
         if result.references:
             lines.append("\nReferences:")
     for ref in result.references:
-        marker = "-" if result.fallback else f"[{ref.number}]"
+        marker = "-" if result.fallback else f"[{ref.label}]"
         link = f"  {ref.spotify_url}" if ref.spotify_url else ""
-        lines.append(f"{marker} #{ref.episode_id} {ref.title} ({ref.pub_date}) [{ref.time}]{link}")
+        lines.append(f"{marker} {f'#{ref.episode_id} ' if result.fallback else ''}{ref.title} ({ref.pub_date}) [{ref.time}]{link}")
     lines.append(f"\n{result.coverage}. Answers are written automatically from automatic transcripts.")
     return "\n".join(lines)
 
 
 def render_page(results: Sequence[AskResult], show_title: str, model: str) -> str:
-    """One HTML page for one or more answers (a question and its follow-up). No transcript text."""
+    """One HTML page for one or more answers (a conversation). No transcript text."""
     from podcast_skill.report import STYLE, render_answer
 
     sections = []
@@ -442,8 +502,8 @@ def render_page(results: Sequence[AskResult], show_title: str, model: str) -> st
             body = render_answer(result.answer or "")
         refs = []
         for ref in result.references:
-            marker = "" if result.fallback else f"[{ref.number}] "
-            title = html.escape(f"#{ref.episode_id} {ref.title}")
+            marker = "" if result.fallback else f"<bdi>[{ref.label}]</bdi> "
+            title = html.escape(f"#{ref.episode_id} {ref.title}" if result.fallback else ref.title)
             if ref.spotify_url:
                 title = f'<a href="{html.escape(ref.spotify_url)}">{title}</a>'
             refs.append(f"<li>{marker}{title} · {html.escape(ref.pub_date)} · {ref.time}</li>")

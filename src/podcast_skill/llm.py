@@ -183,7 +183,8 @@ def gemini_contents(history: Sequence[Message]) -> list[Any]:
                 contents.append(types.Content(role="model", parts=parts))
         elif isinstance(message, ToolResults):
             contents.append(types.Content(role="user", parts=[
-                types.Part.from_function_response(name=call.name, response={"result": result}, id=call.id)
+                types.Part(function_response=types.FunctionResponse(   # Part.from_function_response has no id in older SDKs
+                    name=call.name, response={"result": result}, id=call.id))
                 for call, result in message.results
             ]))
         else:

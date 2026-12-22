@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from podcast_skill.agent import renumber_passage_markers
+from podcast_skill.agent import episode_from_conversation, renumber_passage_markers
 from podcast_skill.ask import Asker, Turn
 from podcast_skill.index import VectorIndex, index_show, stitch
 from podcast_skill.keyword import KeywordIndex, build_keyword_index, keyword_file, query_terms, rrf
@@ -97,7 +97,7 @@ def test_search_tool_adds_new_passages_and_last_turn_has_no_tools(agent_show):
     assert found.startswith("[P2] Episode #3")
     assert llm.calls[1]["allow_tools"] is False   # the last turn must answer
     assert [r.episode_id for r in result.references] == [1, 3]
-    assert result.answer == "Food [1] and school [2]."
+    assert result.answer == "Food [1] and school [3]."
 
 
 def test_search_skips_passages_already_shown_and_is_capped(agent_show):
@@ -206,10 +206,24 @@ def test_model_failure_falls_back_to_the_episode_list(agent_show):
     assert result.tools_used == ["search_transcripts"]
 
 
-def test_follow_up_sends_the_previous_exchange(agent_show):
+def test_later_question_sends_the_conversation(agent_show):
     llm = ScriptedLLM(answer("ok"))
-    make(agent_show, llm).ask("and at night?", Turn("what about sleep?", "Sleep [1]."))
-    assert first_prompt(llm).startswith("Previous question: what about sleep?")
+    make(agent_show, llm).ask("and at night?", [Turn("what about food?", "Food."), Turn("and sleep?", "Sleep.")])
+    prompt = first_prompt(llm)
+    assert prompt.startswith("The conversation so far:\n\nListener: what about food?\nYou: Food.\n\nListener: and sleep?")
+    assert "search_transcripts" in prompt and prompt.endswith("Question: and at night?")
+
+
+def test_later_question_keeps_the_topic_and_leaves_room_for_a_new_one(agent_show):
+    config, show, embedder = agent_show
+    calls, original = [], embedder.embed
+    embedder.embed = lambda texts: calls.append(list(texts)) or original(texts)
+    llm = ScriptedLLM(answer("ok"))
+    # the topic so far is sleep, the new question is about food: each gets one of the 2 first passages
+    make(agent_show, llm).ask("food", [Turn("sleep sleep sleep", "Sleep.")])
+    passages = first_prompt(llm).split("Passages from a first search:")[1]
+    assert "Episode #1 " in passages and "Episode #2 " in passages
+    assert calls == [["food", "sleep sleep sleep food"]]     # one embedding request
 
 
 def test_tool_turns_keep_the_model_reply_in_the_history(agent_show):
@@ -234,6 +248,44 @@ def test_renumber_passage_markers():
     text, order = renumber_passage_markers("A [P3]. B [P1, p3]. C [2] D [P9].", ["P1", "P2", "P3"])
     assert text == "A [1]. B [2, 1]. C [3] D."
     assert order == ["P3", "P1", "P2"]
+
+
+def test_markers_with_a_hebrew_letter_still_count():
+    text, order = renumber_passage_markers("A [פ3, P1]. B [פ1]. [פרק 3]", ["P1", "P2", "P3"])
+    assert text == "A [1, 2]. B [2]. [פרק 3]"
+    assert order == ["P3", "P1"]
+
+
+def test_episode_from_conversation():
+    history = [Turn("q", 'בפרק 10 וגם בפרק 24 דיברתי\n(Sources: episode #64 "x" at 2:11)'),
+               Turn("q", 'כן.\n(Sources: episode #141 "y" at 1:00)')]
+    known = {10, 24, 64, 141}
+
+    def found(question):
+        hit = episode_from_conversation(question, history, known)
+        return hit and hit[0]
+
+    assert found("ספרי לי עוד על הפרק הראשון שהזכרת") == 10
+    assert found("ומה עם הפרק השני שהזכרת?") == 24
+    assert found("הפרק האחרון שהזכרת") == 141
+    assert found("מה עוד היה בפרק הזה?") == 141
+    assert found("באיזה פרק דיברת על שינה?") is None
+    assert found("על מה היה הפרק האחרון?") is None          # the show's latest, not the conversation's
+    assert episode_from_conversation("הפרק הזה", [], known) is None
+
+
+def test_that_episode_opens_its_own_passages(agent_show):
+    llm = ScriptedLLM(answer("ok"))
+    make(agent_show, llm).ask("ספרי עוד על הפרק הזה", [Turn("food?", "דיברתי על זה בפרק 3.")])
+    assert "The question is about Episode #3 " in first_prompt(llm)
+
+
+def test_tool_results_convert_to_gemini_messages():
+    pytest.importorskip("google.genai")
+    from podcast_skill.llm import gemini_contents
+
+    part = gemini_contents([ToolResults([(ToolCall("read_around", {}, "c1"), "text")])])[0].parts[0]
+    assert part.function_response.id == "c1" and part.function_response.response == {"result": "text"}
 
 
 # ---------------------------------------------------------------- keyword search

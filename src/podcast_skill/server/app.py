@@ -1,16 +1,17 @@
 """The hosted answer API (build plan phase 3), for Render's free plan.
 
-    POST /api/ask                    {"question": "..."}  -> answer + references + what is left today
-    POST /api/ask/{id}/follow-up     {"question": "..."}  -> the one follow-up to that answer
+    POST /api/ask                    {"question": "...", "conversation_id": "..."}
+                                     -> answer + references + what is left today. Without an id (or with
+                                        an expired one) it starts a conversation; the answer has its id
     POST /api/feedback               {"text": "..."}      -> anonymous feedback, saved in the database
     GET  /admin/feedback[?format=csv]                     -> the feedback, behind FEEDBACK_ADMIN_PASSWORD
     GET  /api/limits                 -> what is left today for this browser
     GET  /health                     -> for Render's health check
-    GET  /                           -> the chat page (static/index.html); it no longer offers follow-ups
+    GET  /                           -> the chat page (static/index.html)
 
 Limits (all per day, reset at midnight Israel time, settings in config.yaml `server:`):
-- a user (random id in a cookie) gets `questions_per_day` questions, each with
-  `follow_ups_per_question` follow-ups;
+- a user (random id in a cookie) gets `questions_per_day` questions; every message in
+  a conversation is one;
 - an IP address gets `questions_per_ip_per_day` questions, so clearing cookies doesn't help much;
 - the whole service writes at most `answers_per_day` answers with Gemini, and makes at most
   `gemini_calls_per_day` Gemini calls (counted on the Pacific date, when Google resets the free
@@ -18,7 +19,8 @@ Limits (all per day, reset at midnight Israel time, settings in config.yaml `ser
   the list of relevant episodes, without a written answer.
 
 A question whose answer failed (Gemini busy, or the daily budget used up) doesn't count against
-the user. Answers are not cached: every question is a new search.
+the user. Answers are not cached: every question is a new search, which also gets the last
+`ask.history_turns` questions and answers of its conversation.
 
 Run locally:  python -m podcast_skill serve        (in-memory counters)
 On Render:    see render.yaml                       (counters in Render's free Postgres)
@@ -48,15 +50,14 @@ from podcast_skill.config import load_config, load_dotenv, section
 from podcast_skill.embeddings import DEFAULT_MODEL, Embedder, build_embedder
 from podcast_skill.paths import ShowPaths, artifacts_dir
 from podcast_skill.server.budget import CallGovernor, MeteredLLM
-from podcast_skill.server.store import Conversation, Store, build_store
+from podcast_skill.server.store import Store, build_store
 
 DEFAULTS: dict[str, Any] = {
     "data_dir": None,                 # show folder: episodes.csv, show.json, index/<model>[-<N>d].db
     "index_file": None,               # file in data_dir/index/ (default: the index.embedding_model one, else the smallest)
     "questions_per_day": 10,
-    "follow_ups_per_question": 1,
     "questions_per_ip_per_day": 30,
-    "answers_per_day": 300,           # Gemini answers for the whole service (questions + follow-ups)
+    "answers_per_day": 300,           # Gemini answers for the whole service
     "gemini_calls_per_day": 450,      # model calls for the whole service; the free tier allows about 500
     "gemini_calls_per_minute": 14,    # the free tier allows about 15
     "gemini_timezone": "America/Los_Angeles",   # Gemini's daily limit resets at midnight Pacific
@@ -71,8 +72,6 @@ DEFAULTS: dict[str, Any] = {
     "max_feedback_chars": 2000,
     "podcast_url": None,              # link on the show name in the greeting; null = show.json spotify_show_url
 }
-
-NO_ANSWER = "(no answer was given)"
 
 
 def server_settings(config: dict[str, Any]) -> dict[str, Any]:
@@ -174,6 +173,7 @@ def ip_key(ip: str, salt: str) -> str:
 
 class QuestionIn(BaseModel):
     question: str
+    conversation_id: Optional[str] = None
 
 
 class FeedbackIn(BaseModel):
@@ -297,6 +297,7 @@ def create_app(config: Optional[dict[str, Any]] = None, *, asker: Optional[Asker
               + (f", keyword search {'on' if asker.keyword else 'off'}, {len(asker.outlines)} episode outlines"
                  if asker.settings["mode"] == "agent" else ""), file=sys.stderr)
     store = store or build_store(os.environ.get("DATABASE_URL"))
+    history_turns = int(asker.settings["history_turns"])
     salt = os.environ.get("IP_HASH_SALT") or "podcast-agent"
     def today() -> dt.date:
         return clock().astimezone(tz).date()
@@ -342,12 +343,12 @@ def create_app(config: Optional[dict[str, Any]] = None, *, asker: Optional[Asker
                           max_chars=int(s["max_question_chars"]))
         return None
 
-    def run(question: str, history: Optional[Turn], use_llm: bool) -> AskResult:
+    def run(question: str, history: list[Turn], use_llm: bool) -> AskResult:
         started = time.monotonic()
         result = asker.ask(question, history, use_llm=use_llm, max_llm_calls=governor.left() if use_llm else None)
         status = "fallback: " + result.error if result.fallback else f"{len(result.references)} refs"
         tools = f", tools: {' '.join(result.tools_used)}" if result.tools_used else ""
-        print(f"ask ({'follow-up' if history else 'question'}, {len(question)} chars): {status}, "
+        print(f"ask (turn {len(history) + 1}, {len(question)} chars): {status}, "
               f"{result.llm_calls} model calls{tools}, {time.monotonic() - started:.1f}s", file=sys.stderr)
         return result
 
@@ -416,7 +417,6 @@ def create_app(config: Optional[dict[str, Any]] = None, *, asker: Optional[Asker
         return finish(JSONResponse({
             "questions_left": remaining(who, day),
             "questions_per_day": int(s["questions_per_day"]),
-            "follow_ups_per_question": int(s["follow_ups_per_question"]),
             "max_question_chars": int(s["max_question_chars"]),
             "resets_at": resets_at(),
             "coverage": asker.coverage,
@@ -429,6 +429,9 @@ def create_app(config: Optional[dict[str, Any]] = None, *, asker: Optional[Asker
             return finish(bad, who)
         question = body.question.strip()
         day = today()
+        # An unknown, expired or someone else's id finds no turns: that starts a new conversation
+        turns = store.get_turns(body.conversation_id, who.user, history_turns) if body.conversation_id else []
+        conv_id = body.conversation_id if turns else secrets.token_urlsafe(12)
         personal = [("user", who.user, int(s["questions_per_day"])),
                     ("ip", who.ip, int(s["questions_per_ip_per_day"]))]
 
@@ -438,7 +441,7 @@ def create_app(config: Optional[dict[str, Any]] = None, *, asker: Optional[Asker
         budget = [("global", "answers", int(s["answers_per_day"]))]
         use_llm = governor.left() > 0 and store.take(day, budget)
         try:
-            result = run(question, None, use_llm)
+            result = run(question, [Turn(q, a) for q, a in turns], use_llm)
         except Exception as exc:   # embedding or index failure: nothing was answered
             store.give_back(day, personal + (budget if use_llm else []))
             print(f"ask failed: {exc!r}", file=sys.stderr)
@@ -446,45 +449,11 @@ def create_app(config: Optional[dict[str, Any]] = None, *, asker: Optional[Asker
         if result.fallback:   # no written answer: the question doesn't count
             store.give_back(day, personal + (budget if use_llm else []))
 
-        conv_id = secrets.token_urlsafe(12)
-        store.save_conversation(Conversation(conv_id, who.user, result.standalone_question,
-                                             result.answer or NO_ANSWER, 0), day)
+        turn = Turn.after(result)
+        store.add_turn(conv_id, who.user, turn.question, turn.answer, day)
         return finish(JSONResponse({
-            "id": conv_id, **_public(result), "fallback_reason": fallback_reason(result, use_llm),
-            "questions_left": remaining(who, day), "follow_ups_left": int(s["follow_ups_per_question"]),
-        }), who)
-
-    @app.post("/api/ask/{conv_id}/follow-up")
-    def follow_up(conv_id: str, body: QuestionIn, request: Request) -> Response:
-        who = identify(request)
-        if (bad := check_question(body)) is not None:
-            return finish(bad, who)
-        conv = store.get_conversation(conv_id)
-        if conv is None or conv.user != who.user:
-            return finish(_error(404, "not_found", "That question was not found. Ask it again."), who)
-        limit = int(s["follow_ups_per_question"])
-        if not store.take_follow_up(conv_id, who.user, limit):
-            return finish(_error(429, "follow_up_used", "This question has no follow-ups left."), who)
-        day = today()
-        budget = [("global", "answers", int(s["answers_per_day"]))]
-        use_llm = governor.left() > 0 and store.take(day, budget)
-        try:
-            result = run(body.question.strip(), Turn(conv.question, conv.answer), use_llm)
-        except Exception as exc:
-            store.give_back_follow_up(conv_id)
-            if use_llm:
-                store.give_back(day, budget)
-            print(f"follow-up failed: {exc!r}", file=sys.stderr)
-            return finish(_error(503, "unavailable", "The service could not search right now. Try again soon."), who)
-        if result.fallback:   # no written answer: the follow-up can be asked again
-            store.give_back_follow_up(conv_id)
-            if use_llm:
-                store.give_back(day, budget)
-        after = store.get_conversation(conv_id)
-        used = after.follow_ups if after else limit
-        return finish(JSONResponse({
-            "id": conv_id, **_public(result), "fallback_reason": fallback_reason(result, use_llm),
-            "questions_left": remaining(who, day), "follow_ups_left": max(0, limit - used),
+            "conversation_id": conv_id, **_public(result), "fallback_reason": fallback_reason(result, use_llm),
+            "questions_left": remaining(who, day),
         }), who)
 
     return app

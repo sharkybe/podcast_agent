@@ -14,17 +14,7 @@ from __future__ import annotations
 
 import datetime as dt
 import threading
-from dataclasses import dataclass
 from typing import Optional, Protocol, Sequence
-
-
-@dataclass
-class Conversation:
-    id: str
-    user: str
-    question: str          # standalone question of the first turn
-    answer: str            # its answer ("(no answer was given)" after a fallback)
-    follow_ups: int
 
 
 # (kind, key, limit): kind is "user", "ip" or "global"; limit None = count without a cap
@@ -42,15 +32,13 @@ class Store(Protocol):
 
     def count(self, day: dt.date, kind: str, key: str) -> int: ...
 
-    def save_conversation(self, conv: Conversation, day: dt.date) -> None: ...
-
-    def get_conversation(self, conv_id: str) -> Optional[Conversation]: ...
-
-    def take_follow_up(self, conv_id: str, user: str, limit: int) -> bool:
-        """Mark one follow-up used, if the conversation is this user's and has one left."""
+    def add_turn(self, conv_id: str, user: str, question: str, answer: str, day: dt.date) -> None:
+        """Add a question and its answer to the end of a conversation (the first one starts it)."""
         ...
 
-    def give_back_follow_up(self, conv_id: str) -> None: ...
+    def get_turns(self, conv_id: str, user: str, limit: int) -> list[tuple[str, str]]:
+        """The last `limit` (question, answer) pairs, oldest first; none if it isn't this user's."""
+        ...
 
     def add_feedback(self, text: str) -> None:
         """Keep one anonymous feedback message (only the text and the time). Never cleaned up."""
@@ -61,7 +49,7 @@ class Store(Protocol):
         ...
 
     def cleanup(self, before: dt.date) -> None:
-        """Drop counters and conversations older than `before`."""
+        """Drop counters and conversation turns older than `before`."""
         ...
 
 
@@ -69,7 +57,7 @@ class MemoryStore:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._counts: dict[tuple[dt.date, str, str], int] = {}
-        self._conversations: dict[str, tuple[Conversation, dt.date]] = {}
+        self._turns: list[tuple[str, str, str, str, dt.date]] = []   # conversation, user, question, answer, day
         self._feedback: list[tuple[dt.datetime, str]] = []
 
     def take(self, day, counters):
@@ -90,27 +78,14 @@ class MemoryStore:
     def count(self, day, kind, key):
         return self._counts.get((day, kind, key), 0)
 
-    def save_conversation(self, conv, day):
+    def add_turn(self, conv_id, user, question, answer, day):
         with self._lock:
-            self._conversations[conv.id] = (conv, day)
+            self._turns.append((conv_id, user, question, answer, day))
 
-    def get_conversation(self, conv_id):
-        entry = self._conversations.get(conv_id)
-        return entry[0] if entry else None
-
-    def take_follow_up(self, conv_id, user, limit):
+    def get_turns(self, conv_id, user, limit):
         with self._lock:
-            entry = self._conversations.get(conv_id)
-            if not entry or entry[0].user != user or entry[0].follow_ups >= limit:
-                return False
-            entry[0].follow_ups += 1
-            return True
-
-    def give_back_follow_up(self, conv_id):
-        with self._lock:
-            entry = self._conversations.get(conv_id)
-            if entry and entry[0].follow_ups > 0:
-                entry[0].follow_ups -= 1
+            mine = [(t[2], t[3]) for t in self._turns if t[0] == conv_id and t[1] == user]
+        return mine[-limit:] if limit > 0 else []
 
     def add_feedback(self, text):
         with self._lock:
@@ -122,7 +97,7 @@ class MemoryStore:
     def cleanup(self, before):
         with self._lock:
             self._counts = {k: v for k, v in self._counts.items() if k[0] >= before}
-            self._conversations = {k: v for k, v in self._conversations.items() if v[1] >= before}
+            self._turns = [t for t in self._turns if t[4] >= before]
 
 
 SCHEMA = """
@@ -133,14 +108,17 @@ CREATE TABLE IF NOT EXISTS usage (
     count integer NOT NULL DEFAULT 0,
     PRIMARY KEY (day, kind, key)
 );
-CREATE TABLE IF NOT EXISTS conversations (
-    id text PRIMARY KEY,
+CREATE TABLE IF NOT EXISTS turns (
+    id bigserial PRIMARY KEY,
+    conversation_id text NOT NULL,
     user_id text NOT NULL,
     day date NOT NULL,
     question text NOT NULL,
-    answer text NOT NULL,
-    follow_ups integer NOT NULL DEFAULT 0
+    answer text NOT NULL
 );
+CREATE INDEX IF NOT EXISTS turns_conversation ON turns (conversation_id, id);
+-- held one question and answer per row, for the single follow-up there used to be; replaced by turns
+DROP TABLE IF EXISTS conversations;
 -- answers used to be cached here; removed, along with every question and answer it held
 DROP TABLE IF EXISTS answer_cache;
 CREATE TABLE IF NOT EXISTS feedback (
@@ -197,32 +175,20 @@ class PostgresStore:
                                (day, kind, key)).fetchone()
         return int(row[0]) if row else 0
 
-    def save_conversation(self, conv, day):
+    def add_turn(self, conv_id, user, question, answer, day):
         with self._connect() as conn:
             conn.execute(
-                "INSERT INTO conversations (id, user_id, day, question, answer, follow_ups) VALUES (%s,%s,%s,%s,%s,%s)",
-                (conv.id, conv.user, day, conv.question, conv.answer, conv.follow_ups),
+                "INSERT INTO turns (conversation_id, user_id, day, question, answer) VALUES (%s,%s,%s,%s,%s)",
+                (conv_id, user, day, question, answer),
             )
 
-    def get_conversation(self, conv_id):
+    def get_turns(self, conv_id, user, limit):
         with self._connect() as conn:
-            row = conn.execute("SELECT id, user_id, question, answer, follow_ups FROM conversations WHERE id = %s",
-                               (conv_id,)).fetchone()
-        return Conversation(*row) if row else None
-
-    def take_follow_up(self, conv_id, user, limit):
-        with self._connect() as conn:
-            row = conn.execute(
-                "UPDATE conversations SET follow_ups = follow_ups + 1"
-                " WHERE id = %s AND user_id = %s AND follow_ups < %s RETURNING follow_ups",
-                (conv_id, user, limit),
-            ).fetchone()
-        return row is not None
-
-    def give_back_follow_up(self, conv_id):
-        with self._connect() as conn:
-            conn.execute("UPDATE conversations SET follow_ups = follow_ups - 1 WHERE id = %s AND follow_ups > 0",
-                         (conv_id,))
+            rows = conn.execute(
+                "SELECT question, answer FROM turns WHERE conversation_id = %s AND user_id = %s"
+                " ORDER BY id DESC LIMIT %s", (conv_id, user, max(0, limit)),
+            ).fetchall()
+        return [(row[0], row[1]) for row in reversed(rows)]
 
     def add_feedback(self, text):
         with self._connect() as conn:
@@ -236,7 +202,7 @@ class PostgresStore:
     def cleanup(self, before):
         with self._connect() as conn:
             conn.execute("DELETE FROM usage WHERE day < %s", (before,))
-            conn.execute("DELETE FROM conversations WHERE day < %s", (before,))
+            conn.execute("DELETE FROM turns WHERE day < %s", (before,))
 
 
 def build_store(database_url: Optional[str]) -> Store:
