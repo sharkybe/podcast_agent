@@ -81,7 +81,7 @@ server:                             # hosted answer API (`serve`, Render): limit
   trust_proxy: true                 # client IP from X-Forwarded-For (set by Render)
   cookie_name: pa_uid
   keep_days: 3                      # counters and follow-up history kept this long
-  skill_url: https://github.com/sharkybe/podcast_agent#readme   # "use the skill" link for Claude Pro users
+  repo_url: https://github.com/sharkybe/podcast_agent   # GitHub link at the bottom of the chat page
   host_name: עינת נתן               # who greets visitors on the chat page; null = the feed's author (show.json)
   feedback_per_day: 5               # anonymous feedback messages per IP address (saved in the database; read at /admin/feedback)
   max_feedback_chars: 2000

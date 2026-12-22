@@ -71,6 +71,7 @@ OUTLINE_HINT = """
 AGENT_RULES = ANSWER_RULES.format(not_covered=", with no markers", marker="[P3]", marker_of="id")
 
 _MARKER = re.compile(r"\[\s*(P?\d+(?:\s*,\s*P?\d+)*)\s*\]", re.IGNORECASE)
+_LEFTOVER = re.compile(r"\s*\[[^\[\]\n]*(?:\bP\d|\d:\d\d)[^\[\]\n]*\]", re.IGNORECASE)
 
 SEARCH_HINT = """\
 - The first search only knew the listener's words. If its passages miss what the message means in this
@@ -271,9 +272,23 @@ class AgentRun:
         outline = self.asker.outlines.get(episode_id)
         if not outline:
             return f"No outline for episode #{episode_id}. Use search_transcripts with episode={episode_id}."
-        lines = [self._episode_header(episode_id), f"Summary: {outline.get('summary', '')}"]
+        lines = [self._episode_header(episode_id) + " outline. Cite a section by its id, like a passage.",
+                 f"Summary: {outline.get('summary', '')}"]
+        chunks = self.asker.index.episode_chunks(episode_id)
         for section in outline.get("sections") or []:
-            lines.append(f"- {section.get('start', '')} {section.get('title', '')}: {section.get('gist', '')}")
+            start = str(section.get("start", ""))
+            label = f"{section.get('title', '')}: {section.get('gist', '')}"
+            try:
+                t = parse_time(start)
+            except ValueError:
+                lines.append(f"- {start} {label}")
+                continue
+            # the section becomes a passage too: it can be cited and read around
+            at = [c for c in chunks if c.t_start <= t][-1:] or chunks[:1]
+            pid = f"P{len(self.passages) + 1}"
+            index = at[0].chunk_index if at else 0
+            self.passages[pid] = Passage(pid, episode_id, index, index, t)
+            lines.append(f"- [{pid}] {format_time(t)} {label}")
         return "\n".join(lines)
 
     def tool_find_episodes(self, title_words: str = "", number: Optional[int] = None, from_date: str = "",
@@ -413,6 +428,7 @@ def renumber_passage_markers(answer: str, known: Sequence[str]) -> tuple[str, li
         return f"[{', '.join(new)}]" if new else ""
 
     text = _MARKER.sub(replace, answer)
+    text = _LEFTOVER.sub("", text)   # anything else in brackets that looks like a passage id or a time
     text = re.sub(r"[ \t]+([.,;:!?])", r"\1", text)
     return text.strip(), order
 
