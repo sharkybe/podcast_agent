@@ -1,6 +1,7 @@
-"""Free answer path: answer a question without Claude, with a fixed pipeline.
+"""Free answer path: answer a question without Claude, with a fixed pipeline (or, with
+`ask.mode: agent`, a search-first loop where the model can call tools: see agent.py).
 
-    expand (LLM) -> embed (OpenAI) -> search and merge -> answer (LLM) -> references
+    expand (LLM) -> embed (Cloudflare bge-m3) -> search and merge -> answer (LLM) -> references
 
 It mirrors what SKILL.md step 4 asks Claude to do, in at most two LLM calls:
 
@@ -22,6 +23,7 @@ from __future__ import annotations
 import datetime as dt
 import html
 import re
+import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Optional, Sequence
@@ -30,9 +32,10 @@ import numpy as np
 
 from podcast_skill import episodes_csv as csvstore
 from podcast_skill.chunking import format_time
-from podcast_skill.config import section
+from podcast_skill.config import project_root, section
 from podcast_skill.embeddings import Embedder, build_embedder
 from podcast_skill.index import ChunkHit, VectorIndex
+from podcast_skill.keyword import KeywordIndex
 from podcast_skill.llm import LLM, LLMError, build_llm, parse_json
 from podcast_skill.paths import ShowPaths
 
@@ -47,7 +50,7 @@ Return JSON: {{"question": "...", "queries": ["...", ...]}}
   For example, for eating disorders: "הפרעות אכילה", "אכילה רגשית", "דיאטה וגוף".
 Do not answer the question."""
 
-ANSWER_SYSTEM = """\
+ANSWER_INTRO = """\
 You are the host of a Hebrew parenting podcast, a woman, answering a listener's question. You answer
 from numbered passages of the podcast's automatic transcripts: they are what was said on your show. Each
 passage header gives the episode number, title, date and start time.
@@ -55,19 +58,23 @@ passage header gives the episode number, title, date and start time.
 Return JSON: {"answer": "...", "cited": [numbers of the passages you used]}
 
 Rules for "answer":
+"""
+
+# Shared by the pipeline (markers like [3]) and the agent (markers like [P3]).
+ANSWER_RULES = """\
 - Answer in the language of the question.
 - Speak as the host, in the first person singular, feminine forms, warmly and directly to the
   listener: "בפרק 72, 'התמודדות עם כשלונות', דיברתי על...", "אני ממליצה...", "אני מבינה". Never
   use plural "we" for yourself or masculine forms for yourself. Do not say "the podcast says".
 - Use only what the passages say. If they do not address the question, say plainly that you have
-  not talked about it on the show, and return "cited": []. Do not stretch weak matches.
+  not talked about it on the show{not_covered}. Do not stretch weak matches.
 - Develop the answer: open by relating to the listener's specific situation, then give 2-4
   practical points (the idea behind each, how it applies here, what they could try), then one
   closing sentence. All of it only as far as the passages support it.
 - Write in your own words. Do not copy sentences from the passages; at most quote a few words.
 - Synthesize across episodes rather than listing passages. When you bring an idea from an episode,
-  name the episode in the text (number and title) and put a marker like [3] after the claim, with
-  the number of the passage it comes from.
+  name the episode in the text (number and title) and put a marker like {marker} after the claim, with
+  the {marker_of} of the passage it comes from.
 - There are no speaker labels: never name who said something, and never claim a guest's words as a
   personal story of yours; present the ideas as things that came up on your show.
 - Transcripts are automatic, so names may be misspelled. Do not correct them with guesses.
@@ -75,6 +82,9 @@ Rules for "answer":
 - Formatting: paragraphs separated by a blank line, lines starting with "- " for bullets, **bold**.
   Nothing else (no headings, no tables, no links).
 - Aim for about 300-450 words."""
+
+ANSWER_SYSTEM = ANSWER_INTRO + ANSWER_RULES.format(
+    not_covered=', and return "cited": []', marker="[3]", marker_of="number")
 
 DEFAULTS = {
     "queries": 3,
@@ -85,7 +95,48 @@ DEFAULTS = {
     "fallback_episodes": 5,
     "expand_thinking_budget": None,
     "answer_max_tokens": 4096,
+    "persona": None,
+    # agent mode: search first, then the model may call tools (see agent.py)
+    "mode": "pipeline",              # "agent" or "pipeline" (the fixed expand -> search -> answer)
+    "max_turns": 3,                  # model calls per question at most; the last one must answer
+    "max_searches": 2,               # search_transcripts calls per question
+    "first_passages": 8,             # passages found before the first model call
+    "tool_passages": 6,              # new passages per search_transcripts call
+    "keyword_search": True,          # fuse SQLite keyword search with vector search
+    "max_tool_chars": 9000,          # cap on one tool result
+    "section_max_seconds": 480,      # read_section reads at most this much of an episode
+    "outlines_file": "outlines.json",   # in the show folder; written by `podcast_skill outline`
+    "tool_thinking_budget": None,    # thinking tokens on turns where tools are offered (null = model default)
 }
+
+PERSONA_RULES = """\
+
+You are a virtual bot inspired by the host, Einat Natan, not Einat herself. Answer in her voice and
+style, described in the style guide below, but:
+- If asked whether you are Einat or a real person, say plainly that you are a virtual bot built from
+  her podcast and that she does not answer here herself.
+- Do not talk about Einat's own life: no personal stories, family details, biography or client cases,
+  even ones that seem to appear in the passages (she often reads listeners' letters aloud in the first
+  person). If asked something personal, say that you are a bot and do not share personal details.
+- The show has two hosts, Einat and her husband Yuval. The passages do not say who is speaking, so
+  present ideas as things that came up on the show, not as your personal view, unless the style
+  guide shows it is hers.
+- For medical, psychiatric, legal or safety concerns (self-harm, violence, abuse, a child's health),
+  say clearly that this needs a professional and do not give advice in her name beyond that.
+"""
+
+
+def build_answer_system(settings: dict[str, Any], base: str = ANSWER_SYSTEM) -> str:
+    """`base` (ANSWER_SYSTEM), plus the host persona when `ask.persona` lists style guide files."""
+    files = settings.get("persona") or []
+    if not files:
+        return base
+    parts = [base, PERSONA_RULES]
+    for name in files:
+        path = Path(name)
+        path = path if path.is_absolute() else project_root() / path
+        parts.append(path.read_text(encoding="utf-8").strip())
+    return "\n\n".join(parts)
 
 _MARKER = re.compile(r"\[(\d+(?:\s*,\s*\d+)*)\]")
 
@@ -114,6 +165,8 @@ class AskResult:
     fallback: bool = False
     error: str = ""
     coverage: str = ""                  # "149 of 252 episodes are searchable"
+    llm_calls: int = 0                  # model calls made for this answer
+    tools_used: list[str] = field(default_factory=list)   # agent mode: tool calls, in order
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
@@ -267,19 +320,40 @@ class Asker:
                  embedder: Optional[Embedder] = None, llm: Optional[LLM] = None,
                  index_file: Optional[Path] = None):
         self.settings = _settings(config)
+        self.answer_system = build_answer_system(self.settings)
         self.embedder = embedder or build_embedder(config)
         self.llm = llm or build_llm(config)
-        self.index = VectorIndex(index_file or paths.index_file(self.embedder.model, self.embedder.dimensions))
+        index_file = index_file or paths.index_file(self.embedder.model, self.embedder.dimensions)
+        self.index = VectorIndex(index_file)
         self.episodes = {e.id: e for e in csvstore.read_episodes(paths.episodes_csv)}
         self.coverage = coverage_line(self.index, self.episodes)
+        self.keyword: Optional[KeywordIndex] = None
+        self.outlines: dict[int, dict[str, Any]] = {}
+        if self.settings["mode"] == "agent":
+            from podcast_skill.agent import load_outlines
 
-    def ask(self, question: str, history: Optional[Turn] = None, use_llm: bool = True) -> AskResult:
-        """`use_llm=False` skips both LLM calls and returns the episode list only (the hosted
-        service does this once its daily Gemini budget is spent)."""
+            if self.settings["keyword_search"]:
+                try:
+                    self.keyword = KeywordIndex.for_index(index_file)
+                except Exception as exc:   # keyword search is a bonus: answer without it
+                    print(f"Keyword search is off: {exc!r}", file=sys.stderr)
+            self.outlines = load_outlines(paths.root / str(self.settings["outlines_file"]))
+
+    def ask(self, question: str, history: Optional[Turn] = None, use_llm: bool = True,
+            max_llm_calls: Optional[int] = None) -> AskResult:
+        """`use_llm=False` skips the LLM and returns the episode list only (the hosted service does
+        this once its daily Gemini budget is spent). `max_llm_calls` caps the model calls (what is
+        left of the daily budget): with 1, the pipeline skips its query step and the agent its tools."""
         question = question.strip()
         if not question:
             raise ValueError("Question cannot be empty")
         s = self.settings
+        if use_llm and max_llm_calls is not None and max_llm_calls < 1:
+            use_llm = False
+        if use_llm and s["mode"] == "agent":
+            from podcast_skill.agent import run_agent
+
+            return run_agent(self, question, history, max_llm_calls)
 
         if not use_llm:
             vectors = self.embedder.embed([question])
@@ -288,18 +362,22 @@ class Asker:
             return self._fallback(result, hits, "The daily answer budget is used up")
 
         # 1. expand (on failure, search with the question alone and still try to answer)
-        try:
-            standalone, queries = expand_question(self.llm, question, history, int(s["queries"]),
-                                                  s["expand_thinking_budget"])
-        except LLMError:
-            standalone, queries = question, []
+        calls = 0
+        standalone, queries = question, []
+        if max_llm_calls is None or max_llm_calls >= 2:
+            calls += 1
+            try:
+                standalone, queries = expand_question(self.llm, question, history, int(s["queries"]),
+                                                      s["expand_thinking_budget"])
+            except LLMError:
+                pass
 
         # 2. embed (one request) + 3. search and merge
         texts = list(dict.fromkeys([standalone, *queries]))
         vectors = self.embedder.embed(texts)
         hits = merge_hits([self.index.search(v, int(s["top_per_query"])) for v in vectors])
 
-        result = AskResult(question, standalone, queries, None, coverage=self.coverage)
+        result = AskResult(question, standalone, queries, None, coverage=self.coverage, llm_calls=calls + 1)
 
         # 4. answer
         context, used = build_context(self.index, hits, self.episodes, int(s["context_chunks"]),
@@ -309,7 +387,7 @@ class Asker:
             prompt += f"Previous question: {history.question}\nPrevious answer: {history.answer}\n\n"
         prompt += f"Passages:\n\n{context}\n\nQuestion: {standalone}"
         try:
-            data = parse_json(self.llm.generate(ANSWER_SYSTEM, prompt, json_output=True,
+            data = parse_json(self.llm.generate(self.answer_system, prompt, json_output=True,
                                                 max_output_tokens=int(s["answer_max_tokens"])))
             if not isinstance(data, dict) or not str(data.get("answer") or "").strip():
                 raise LLMError("Answer step returned no answer")

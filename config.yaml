@@ -20,13 +20,13 @@ transcribe:                         # step 2
     beam_size: 5
     keep_audio: false               # true = keep the MP3 in artifacts/<show>/audio/
 
-index:                              # step 3 (needs the OpenAI key in the environment)
-  embedding_model: text-embedding-3-large   # text-embedding-3-small: cheaper, for testing
-  dimensions: null                  # null = native size (3072 large / 1536 small); e.g. 1024 to shrink the index
-  api_key_env: OPEN_AI_API_KEY      # variable holding the key: set in the environment or in .env (gitignored)
+index:                              # step 3 (needs a Cloudflare account ID and API token in the environment)
+  embedding_model: "@cf/baai/bge-m3"   # Cloudflare Workers AI model id; 1024 dims, multilingual; index file: bge-m3.db
+  account_id_env: CLOUDFLARE_ACCOUNT_ID   # variables holding the account ID and an API token with the
+  api_token_env: CLOUDFLARE_API_TOKEN     # "Workers AI" permission: set in the environment or in .env (gitignored)
   chunk_tokens: 400                 # target chunk size, built from whole speaker turns
   overlap_tokens: 80                # tail of the previous chunk repeated at the start of the next
-  batch_size: 96                    # texts per embeddings request
+  batch_size: 32                    # texts per embeddings request
   top_chunks: 30                    # passages retrieved per search, then grouped by episode
   min_score: null                   # drop weaker passages (cosine similarity); null = keep all
 
@@ -54,6 +54,17 @@ ask:                                # free answer path (`ask`), no Claude needed
   fallback_episodes: 5              # episodes listed when the model is unavailable
   expand_thinking_budget: null      # token budget for thinking in the query step (null = model default)
   answer_max_tokens: 4096           # includes Gemini's thinking tokens
+  persona: [persona/einat_style.md] # answer in Einat Natan's style as a virtual bot; null = plain host voice
+  mode: agent                       # agent: search first, then Gemini may call tools (agent.py); pipeline: queries -> search -> answer
+  max_turns: 3                      # agent: Gemini calls per question at most; on the last one tools are off
+  max_searches: 2                   # agent: search_transcripts calls per question
+  first_passages: 8                 # agent: passages from the first search (keyword + vector, fused)
+  tool_passages: 6                  # agent: new passages per search_transcripts call
+  keyword_search: true              # agent: SQLite FTS5 keyword index next to the vector index (<index>.db.fts)
+  max_tool_chars: 9000              # agent: cap on one tool result
+  section_max_seconds: 480          # agent: read_section reads at most this much
+  outlines_file: outlines.json      # agent: in the show folder, from `podcast_skill outline`; missing = no outline tool
+  tool_thinking_budget: null        # agent: thinking tokens on turns that offer tools (null = model default)
 
 server:                             # hosted answer API (`serve`, Render): limits reset at midnight Israel time
   data_dir: null                    # show folder (episodes.csv, show.json, index/); env PODCAST_DATA_DIR wins; null = the only show in artifacts/
@@ -62,13 +73,19 @@ server:                             # hosted answer API (`serve`, Render): limit
   follow_ups_per_question: 1
   questions_per_ip_per_day: 30      # so clearing cookies doesn't give unlimited questions
   answers_per_day: 300              # Gemini answers for the whole service; past it, episode lists only
+  gemini_calls_per_day: 450         # Gemini calls for the whole service (free tier: ~500 a day for Flash-Lite)
+  gemini_calls_per_minute: 14       # free tier: ~15 a minute; past it a call waits up to 8 s, else the episode list
+  gemini_timezone: America/Los_Angeles   # Gemini's daily limit resets at midnight Pacific (10:00 in Israel)
   max_question_chars: 300
   timezone: Asia/Jerusalem
-  count_cached: true                # a repeated (cached) question still counts for the user, but costs no Gemini call
   trust_proxy: true                 # client IP from X-Forwarded-For (set by Render)
   cookie_name: pa_uid
   keep_days: 3                      # counters and follow-up history kept this long
-  skill_url: https://github.com/sharkybe/podcast_agent#readme   # "use the skill" link for Claude Pro users
+  repo_url: https://github.com/sharkybe/podcast_agent   # GitHub link at the bottom of the chat page
+  host_name: עינת נתן               # who greets visitors on the chat page; null = the feed's author (show.json)
+  feedback_per_day: 5               # anonymous feedback messages per IP address (saved in the database; read at /admin/feedback)
+  max_feedback_chars: 2000
+  podcast_url: null                 # link on the show name in the greeting; null = the Spotify show page from show.json
 
 display:
   fix_rtl: true                     # reorder Hebrew for terminals without right-to-left support (VS Code); terminal only, never JSON/files

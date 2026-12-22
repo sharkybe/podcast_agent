@@ -145,3 +145,21 @@ def test_build_llm_notes_a_model_outside_free_models(capsys):
     assert capsys.readouterr().err == ""
     assert build_llm(config, "gemini-4-argon").model == "gemini-4-argon"
     assert "not in ask.free_models" in capsys.readouterr().err
+
+
+def test_persona_files_are_added_to_the_answer_prompt(tmp_path):
+    from podcast_skill.ask import ANSWER_SYSTEM, build_answer_system
+
+    assert build_answer_system({"persona": None}) == ANSWER_SYSTEM
+    style = tmp_path / "style.md"
+    style.write_text("STYLE-GUIDE-TEXT", encoding="utf-8")
+    system = build_answer_system({"persona": [str(style)]})
+    assert system.startswith(ANSWER_SYSTEM)
+    assert "virtual bot" in system and "STYLE-GUIDE-TEXT" in system
+
+
+def test_repo_persona_files_load():
+    from podcast_skill.ask import build_answer_system
+
+    system = build_answer_system({"persona": ["persona/einat_style.md"]})
+    assert "מנגנון" in system

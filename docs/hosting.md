@@ -3,32 +3,41 @@
 The `ask` pipeline behind a small HTTP API and one web page, on Render's free plan, with counters in
 Render's free Postgres.
 
-## The page (phase 4)
+## The page (phase 4, chat layout)
 
 `GET /` serves `src/podcast_skill/server/static/index.html`: one right-to-left page with a light
-and dark theme and no build step or outside scripts. It has:
+and dark theme and no build step or outside scripts. It looks like a chat with the podcast host:
 
-- a question box (Enter sends, Shift+Enter is a new line) with a character counter and
-  "questions left today: 7 of 10";
-- the answer, with each `[n]` marker linking to its reference: episode, title, date, time and a
-  Spotify link. No transcript text;
-- one follow-up box under each answer, which closes once used;
+- a header with the show title and the host's name (`server.host_name`, or the feed's author from
+  `show.json` when that is null);
+- an opening message: "Hi, this is <host>'s virtual bot. You probably know my podcast <show>
+  (linked to `server.podcast_url`, or the Spotify show page from `show.json`). This chat is for
+  asking me about anything that came up in the episodes...", followed by a small note: answers are written automatically by Gemini from automatic
+  transcripts, and the number of searchable episodes;
+- a message box pinned to the bottom (Enter sends, Shift+Enter is a new line) with a character
+  counter and "questions left today: 7 of 10";
+- every question is a new, independent search: no history is sent and the page offers no
+  follow-ups (the follow-up endpoint stays in the API, unused by the page). Questions and answers
+  stack in the chat so people can keep asking;
+- each answer is a host message with `[n]` markers linking to its sources (episode, title, date,
+  time and a Spotify link; no transcript text) and a copy button that copies the answer and its
+  sources as plain text;
 - a notice instead of an answer when Gemini is busy or the daily budget is used up, with the most
   relevant episodes;
-- a "the server is waking up, this can take up to a minute" message when a request takes more
-  than 8 seconds (Render's free plan sleeps when idle);
-- a footer: answers are written automatically by Gemini from automatic transcripts, questions go
-  to OpenAI and Google and Google's free tier may use them, the number of searchable episodes,
-  and a link to the skill for Claude Pro users (`server.skill_url`).
+- a "leave anonymous feedback" link under the message box that opens a text box; the server
+  saves the text in its database (see "Feedback" below);
+- a link to the GitHub repo at the bottom (`server.repo_url`);
+- a typing indicator, and "the server is waking up, this can take up to a minute" when a request
+  takes more than 8 seconds (Render's free plan sleeps when idle).
 
-The show title, limits and coverage are filled in by the server. Answer text is inserted as text,
-never as HTML.
+The show title, host name, limits and coverage are filled in by the server. Answer text is
+inserted as text, never as HTML.
 
 ## API
 
 | Method and path | Body | Returns |
 | --- | --- | --- |
-| `POST /api/ask` | `{"question": "..."}` | `id`, `answer` (null on fallback), `references`, `fallback`, `fallback_reason`, `cached`, `questions_left`, `follow_ups_left`, `coverage` |
+| `POST /api/ask` | `{"question": "..."}` | `id`, `answer` (null on fallback), `references`, `fallback`, `fallback_reason`, `questions_left`, `follow_ups_left`, `coverage` |
 | `POST /api/ask/{id}/follow-up` | `{"question": "..."}` | the same fields, for the one follow-up |
 | `GET /api/limits` | | `questions_left`, `questions_per_day`, `follow_ups_per_question`, `max_question_chars`, `resets_at` |
 | `GET /health` | | `{"status": "ok", ...}` for Render's health check |
@@ -37,24 +46,45 @@ References hold episode number, title, date, time and Spotify link. Transcript t
 
 Errors are JSON `{"error": code, "message": ...}`: `400 empty_question` / `question_too_long`,
 `404 not_found` (unknown id, or another browser's question), `429 daily_limit` / `follow_up_used`,
-`503 unavailable` (search failed, e.g. OpenAI down; nothing is counted).
+`503 unavailable` (search failed, e.g. Cloudflare down; nothing is counted).
 
 ## Limits
 
-Set in `config.yaml` under `server:`. All reset at midnight Israel time.
+Set in `config.yaml` under `server:`. All reset at midnight Israel time, except the Gemini call count (midnight Pacific).
 
 - 10 questions a day per user. The user is a random id in an `HttpOnly` cookie.
 - 30 questions a day per IP (IPs are stored only as salted hashes; IPv6 is grouped by /64), so
   clearing cookies doesn't give unlimited questions.
 - 1 follow-up per question. Follow-ups don't count as questions.
-- 300 Gemini answers a day for the whole service, to stay inside the free tier. Past that,
-  questions get the list of relevant episodes without a written answer (`fallback_reason: daily_budget`)
-  and don't count.
+- 300 Gemini answers a day for the whole service, and 450 Gemini calls (`gemini_calls_per_day`):
+  an answer takes 1 to 3 calls in agent mode, 2 in pipeline mode. The calls are counted on the
+  Pacific date, because Google's free-tier day resets at midnight Pacific (10:00 in Israel). Past
+  either limit, questions get the list of relevant episodes without a written answer
+  (`fallback_reason: daily_budget`) and don't count. With one call left, the answer is written
+  without tools (agent mode) or without the query step (pipeline mode).
+- At most 14 Gemini calls a minute (`gemini_calls_per_minute`; the free tier allows about 15). A call
+  past it waits up to 8 seconds for a free slot, else the answer falls back to the episode list.
 - Questions up to 300 characters.
 - When Gemini fails (busy, rate limit), the result lists episodes (`fallback_reason: llm_unavailable`)
   and neither the question nor the follow-up is counted.
-- Answers to first questions are cached by normalised question, so a repeated question costs no
-  Gemini call. It still counts as one of the user's questions (`count_cached: true`).
+- Answers are not cached: every question is a new search and a new Gemini call. (An earlier
+  `answer_cache` table is dropped when the server starts.)
+
+## Feedback
+
+The "leave anonymous feedback" link opens a text box. `POST /api/feedback` saves the text and the
+time in the `feedback` table, and nothing else: no IP, cookie or browser details. Each IP address
+can send `feedback_per_day` messages (default 5), counted by its salted hash. Feedback is never
+deleted by the daily cleanup.
+
+To read it, set `FEEDBACK_ADMIN_PASSWORD` in Render > Environment, then open
+`https://<your-service>.onrender.com/admin/feedback`. The browser asks for a user name (anything)
+and that password. The page lists the messages, newest first, with a CSV download
+(`/admin/feedback?format=csv`, opens in Excel with Hebrew intact). Without the variable the page
+answers 404.
+
+Render's free Postgres expires 30 days after it is created, and the feedback goes with it, so
+download the CSV before then.
 
 ## The data
 
@@ -66,18 +96,27 @@ At build time `scripts/fetch_data.sh` clones it into `data/`, which then looks l
 data/Einat Natan/
   episodes.csv
   show.json
-  index/text-embedding-3-large-512d.db      # the compact copy (phase 2)
+  index/bge-m3.db                           # built with `index` (Cloudflare Workers AI bge-m3)
+  index/bge-m3.db.fts                       # keyword index, made by fetch_data.sh (not in the data repo)
+  outlines.json                             # optional: episode outlines from `outline` (agent mode)
 ```
 
-The server picks the smallest `.db` in `data/<show>/index/` and embeds questions with the model and size
-stored in that file, so the 512-dimension copy just works. `PODCAST_DATA_DIR` (`data` in render.yaml)
+`fetch_data.sh` builds the keyword index next to the vector index at build time (`python -m
+podcast_skill.keyword <index.db>`); if that fails, the server builds it when it starts. It is a
+SQLite FTS5 index with the trigram tokenizer, kept on disk, so it adds almost no RAM.
+
+The server uses the index of `index.embedding_model` (`bge-m3.db`) when it is there, else the smallest
+`.db` in `data/<show>/index/`, and embeds questions with the model stored in that file. An index built
+with another provider (e.g. the old OpenAI files) is refused at startup with a message to rebuild it. `PODCAST_DATA_DIR` (`data` in render.yaml)
 may point at the show folder or at a folder holding exactly one show.
 
 ## Deploy
 
 1. In Render: **New > Blueprint**, pick this repo. Render reads `render.yaml` and creates the web
    service and the free Postgres. It asks for:
-   - `OPEN_AI_API_KEY`: your OpenAI key (question embeddings, about $0.04 per 1,000 questions)
+   - `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`: a free Cloudflare account and an API token
+     with the **Workers AI** permission (question embeddings with bge-m3; the free plan's 10,000
+     neurons a day cover about 9M tokens, far more than the daily question limit uses)
    - `GEMINI_API_KEY`: the free AI Studio key
    - `GITHUB_TOKEN`: a fine-grained GitHub token (Settings > Developer settings > Fine-grained tokens)
      with access to `podcast_agent_data` only and the permission **Contents: Read-only**. The build
@@ -106,7 +145,7 @@ PYTHONPATH=src .venv/bin/python -m podcast_skill serve            # open http://
 curl -s -X POST localhost:8000/api/ask -H 'content-type: application/json' -d '{"question": "באילו פרקים מדברים על אוכל?"}'
 ```
 
-Without `DATABASE_URL` the counters live in memory. Each question uses your OpenAI key (one small
+Without `DATABASE_URL` the counters live in memory. Each question uses your Cloudflare token (one small
 embedding request) and your Gemini key.
 
 ## Tests

@@ -120,7 +120,8 @@ def chunk_transcript(
 
 
 def tiktoken_counter(encoding_name: str = "cl100k_base") -> TokenCounter:
-    """Token counter matching the OpenAI embedding models (all use cl100k_base)."""
+    """Counts tokens with tiktoken's cl100k_base, offline. Chunk sizes (and the chunk-size experiment)
+    are measured in these tokens, so they stay put whatever embedding model is used."""
     import tiktoken
 
     encoding = tiktoken.get_encoding(encoding_name)

@@ -2,7 +2,8 @@
 
 Every model searches the exact same chunks: the ones stored in the OpenAI index (400/80 tokens).
 The OpenAI side reuses the stored chunk vectors, so only the eval questions are embedded with
-OpenAI (and only with --with-openai, since that spends OpenAI credits). Each candidate (Gemini, or
+OpenAI. OpenAI is no longer in the code, so its question vectors are read from the cache made on
+2026-12-14. Each candidate (Gemini, or
 an open model run locally with sentence-transformers) embeds every chunk and question, caching each
 batch on disk so a run that hits a rate limit or is stopped can be resumed. Smaller sizes are made by keeping the first N values and renormalising (both models
 are trained for that: OpenAI's `dimensions` and Gemini's `output_dimensionality` do the same).
@@ -207,7 +208,7 @@ def main() -> int:
     parser.add_argument("--batch", type=int, default=50, help="Texts per Gemini request (keep it fixed when resuming)")
     parser.add_argument("--pause", type=float, default=0.0, help="Seconds to wait between Gemini requests")
     parser.add_argument("--with-openai", action="store_true",
-                        help="Embed the questions with OpenAI (spends credits; about 2k tokens)")
+                        help="Score the OpenAI baseline (only from cached question vectors; OpenAI is no longer in the code)")
     parser.add_argument("--save-index", default="",
                         help="Also write an index file per candidate next to the OpenAI one at these sizes, e.g. 3072,768")
     args = parser.parse_args()
@@ -243,15 +244,8 @@ def main() -> int:
     if qcache.exists():
         models["openai"] = (openai_matrix, np.load(qcache), {})
     elif args.with_openai:
-        from podcast_skill.embeddings import OpenAIEmbedder   # only for this one opt-in call
-
-        stored_dims = int(meta.get("dimensions") or 0) or None
-        embedder = OpenAIEmbedder(model=OPENAI_MODEL, dimensions=stored_dims,
-                                  api_key_env=cfg.get("api_key_env") or "OPENAI_API_KEY")
-        print(f"Embedding {len(qtexts)} questions with {OPENAI_MODEL} ({sum(count(t) for t in qtexts):,} tokens)")
-        qvecs = embedder.embed(qtexts)
-        np.save(qcache, qvecs)
-        models["openai"] = (openai_matrix, qvecs, {})
+        raise SystemExit("OpenAI was removed from the code (the app now uses Cloudflare bge-m3). The OpenAI baseline "
+                         f"can only be read from cached question vectors: {qcache}")
     else:
         print("Skipping OpenAI: no cached question vectors and no --with-openai")
 

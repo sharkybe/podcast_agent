@@ -42,13 +42,13 @@ All settings live in `config.yaml` (one section per step). Outputs go to `artifa
 
 ## Step 3 - index and search
 
-Needs the OpenAI key in the variable named by `index.api_key_env` (`OPEN_AI_API_KEY`): either in the environment or in `.env` at the repo root (gitignored, loaded automatically). Never put it in `config.yaml`.
+Embeddings come from bge-m3 on Cloudflare Workers AI (free tier). Needs a Cloudflare account ID and an API token with the Workers AI permission, in the variables named by `index.account_id_env` and `index.api_token_env` (`CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`): either in the environment or in `.env` at the repo root (gitignored, loaded automatically). Never put them in `config.yaml`.
 
 `index [--show SLUG] [--episode ID] [--rebuild] [--model M]`
 
 - Splits every `done` transcript into ~400-token chunks made of whole speaker turns, embeds them, and stores them in `artifacts/<show>/index/<model>.db` (SQLite).
 - Incremental: only new or changed transcripts are embedded; episodes that are no longer `done` are removed. Safe to re-run, and an interrupted run resumes at the next episode.
-- Default model `text-embedding-3-large`. `--model text-embedding-3-small` (or `index.embedding_model`) builds a separate, cheaper index next to it for testing. Each model has its own file, so they never mix.
+- Default model `@cf/baai/bge-m3`, stored as `index/bge-m3.db`. `--model` (or `index.embedding_model`) takes another Workers AI embedding model id and builds a separate index next to it. Each model has its own file, so they never mix.
 
 `search "<question>" [--show SLUG] [-k N] [--episode ID] [--min-score X] [--model M] [--json]`
 
@@ -87,7 +87,7 @@ There is no separate answering program: you (Claude) are the generator. When the
 - Questions come as arguments, from `--file` (one per line, blank lines ignored), or both.
 - Written to `artifacts/<show>/reports/search-report-<YYYYMMDD-HHMMSS>.html` unless `--out` is given; the path is printed as `Report written: <path>`.
 - `--answers FILE` adds an answer box above each question's table: one answer per question, in the same order, separated by lines containing only `===`. Markup is minimal: blank-line separated paragraphs, `- ` bullets and `**bold**` (everything else is escaped). The box is labelled (in Hebrew) as written from the passages, not quoted from the podcast. To produce one, first answer each question as in step 4, then write the answers file and run `report` with it.
-- The page is right-to-left (`dir="rtl"`, Hebrew) and follows the system light/dark theme. Needs the same index and OpenAI key as `search`.
+- The page is right-to-left (`dir="rtl"`, Hebrew) and follows the system light/dark theme. Needs the same index and Cloudflare credentials as `search`.
 
 ## Tests
 `.venv/bin/python -m pytest` (offline; network and browser are faked).

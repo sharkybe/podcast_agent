@@ -4,8 +4,8 @@ playwright>=1.53.0
 # Hebrew display in terminals without right-to-left support (<0.5: pure Python and mirrors brackets)
 python-bidi>=0.4.2,<0.5
 
-# step 3 (index): embeddings + exact vector search
-openai>=1.44.0
+# step 3 (index): exact vector search (embeddings: Cloudflare Workers AI REST API, no SDK needed)
+# tiktoken only counts tokens to size the chunks; it calls no API
 numpy>=1.26.0
 tiktoken>=0.7.0
 

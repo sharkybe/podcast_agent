@@ -51,12 +51,21 @@ fi
 echo "Cloning ${DATA_REPO}"
 GIT_LFS_SKIP_SMUDGE=1 git clone --quiet --depth 1 "${branch_args[@]}" "$url" "$clone"
 
-# Download only the LFS files the server needs: when a compact index (<model>-<N>d.db) exists, skip
-# the full-size .db files. This keeps each build well inside GitHub's free LFS bandwidth.
+# Download only the LFS files the server needs, to stay inside GitHub's free LFS bandwidth:
+# INDEX_FILE (the index of config.yaml's index.embedding_model) when the repo has it; else a compact
+# index (<model>-<N>d.db) without the full-size ones; else everything.
+INDEX_FILE="${INDEX_FILE:-bge-m3.db}"
 lfs_files="$(git -C "$clone" lfs ls-files -n)"
-skip="$(printf '%s\n' "$lfs_files" | grep '/index/.*\.db$' | grep -v -- '-[0-9]*d\.db$' || true)"
-if printf '%s\n' "$lfs_files" | grep -q -- '/index/.*-[0-9]*d\.db$' && [ -n "$skip" ]; then
-  echo "Skipping full-size index: $(printf '%s\n' "$skip" | while IFS= read -r f; do basename "$f"; done | tr '\n' ' ')"
+indexes="$(printf '%s\n' "$lfs_files" | grep '/index/.*\.db$' || true)"
+if printf '%s\n' "$indexes" | grep -q -- "/index/${INDEX_FILE}\$"; then
+  skip="$(printf '%s\n' "$indexes" | grep -v -- "/index/${INDEX_FILE}\$" || true)"
+elif printf '%s\n' "$indexes" | grep -q -- '-[0-9]*d\.db$'; then
+  skip="$(printf '%s\n' "$indexes" | grep -v -- '-[0-9]*d\.db$' || true)"
+else
+  skip=""
+fi
+if [ -n "$skip" ]; then
+  echo "Skipping unused index: $(printf '%s\n' "$skip" | while IFS= read -r f; do basename "$f"; done | tr '\n' ' ')"
   git -C "$clone" lfs pull --exclude="$(printf '%s\n' "$skip" | paste -sd, -)"
   while IFS= read -r f; do rm -f "$clone/$f"; done <<< "$skip"   # pointers would look like tiny indexes
 else
@@ -84,5 +93,9 @@ for db in "$show_dir"/index/*.db; do
     echo "ERROR: $(basename "$db") is still a Git LFS pointer; the LFS download failed" >&2
     exit 1
   fi
+done
+# Keyword index next to each vector index (agent mode), so the server doesn't build it at startup
+for db in "$show_dir"/index/*.db; do
+  PYTHONPATH="$repo_root/src" "$(command -v python || command -v python3)" -m podcast_skill.keyword "$db" || echo "WARNING: no keyword index for $(basename "$db"); the server will try at startup" >&2
 done
 echo "Data ready in data/$(basename "$show_dir"): $(cd "$show_dir/index" && ls -l *.db | awk '{print $NF" ("$5" bytes)"}' | tr '\n' ' ')"
