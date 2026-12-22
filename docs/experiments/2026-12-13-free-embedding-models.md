@@ -81,6 +81,43 @@ own size of 1024 dims. The live server uses the **512d** OpenAI index.
 - **The Gemini free tier can't build this index** (1,000 chunks a day, about 23 days for the corpus).
   It stays an option for queries only, or for a paid one-time build (about $0.66).
 
+## Follow-up: int8 models (2026-12-15)
+
+Can the server run a smaller int8 copy of the model? Both models were exported to ONNX and their
+weights quantized to int8 (onnxruntime dynamic quantization, `local-onnx-int8:<id>`), run on the CPU.
+Same 22,910 chunks and 50 questions. "Full index + int8 queries" is the realistic setup: the index is
+built once with the full model, and the server embeds only the questions with int8.
+
+| model | passage@1 | passage@5 | passage@10 | MRR | episode@1 | episode@10 |
+|---|---|---|---|---|---|---|
+| bge-m3 full | 0.46 | 0.64 | 0.70 | 0.54 | 0.52 | 0.78 |
+| bge-m3 int8 (index + queries) | 0.44 | 0.62 | 0.74 | 0.53 | 0.50 | 0.82 |
+| **bge-m3 full index + int8 queries** | **0.46** | **0.64** | 0.72 | **0.55** | **0.52** | 0.78 |
+| e5-large full | 0.46 | 0.70 | 0.76 | 0.57 | 0.50 | 0.80 |
+| e5-large int8 (index + queries) | 0.42 | 0.62 | 0.74 | 0.53 | 0.48 | 0.84 |
+| e5-large full index + int8 queries | 0.42 | 0.70 | 0.72 | 0.55 | 0.48 | 0.80 |
+
+Query-only process on the CPU (like a server with no GPU):
+
+| | full (float32) | int8 ONNX |
+|---|---|---|
+| query time, one question | 91 ms (bge-m3), 94 ms (e5) | 33 ms, 36 ms (about 2.7× faster) |
+| load time | 7.8 s | 3.6 s |
+| peak RAM | 1.98 GB | 2.7 GB |
+| model file | ~2.2 GB | 570 MB (bge-m3), 562 MB (e5) |
+
+- **bge-m3 keeps full quality with int8 queries** (MRR 0.55 vs 0.54, within noise). e5 loses about
+  2 points of passage@1. Both still beat OpenAI clearly.
+- **int8 did not save RAM** here: onnxruntime's working buffers cancel out the smaller weights. It
+  pays off in speed and in a 4× smaller model file.
+- **Build the index with the full model.** Re-embedding the corpus with int8 on the CPU took 68 min
+  (e5), against 6.5 min for the full model on the Mac's GPU.
+- On a Mac, onnxruntime picks CoreML by default, which kept growing in memory (28 GB after 2,000
+  chunks). `LocalEmbedder` forces the plain CPU provider.
+
+Since then the app switched to bge-m3 on Cloudflare Workers AI and OpenAI was removed from the code,
+so the OpenAI baseline in `scripts/embedding_eval.py` now comes from the cached question vectors only.
+
 ## Cost
 
 About $0.0004: one OpenAI call embedding the 50 questions (2,788 tokens). Local models ran on the
