@@ -206,10 +206,24 @@ def test_model_failure_falls_back_to_the_episode_list(agent_show):
     assert result.tools_used == ["search_transcripts"]
 
 
-def test_follow_up_sends_the_previous_exchange(agent_show):
+def test_later_question_sends_the_conversation(agent_show):
     llm = ScriptedLLM(answer("ok"))
-    make(agent_show, llm).ask("and at night?", Turn("what about sleep?", "Sleep [1]."))
-    assert first_prompt(llm).startswith("Previous question: what about sleep?")
+    make(agent_show, llm).ask("and at night?", [Turn("what about food?", "Food."), Turn("and sleep?", "Sleep.")])
+    prompt = first_prompt(llm)
+    assert prompt.startswith("The conversation so far:\n\nListener: what about food?\nYou: Food.\n\nListener: and sleep?")
+    assert "search_transcripts" in prompt and prompt.endswith("Question: and at night?")
+
+
+def test_later_question_keeps_the_topic_and_leaves_room_for_a_new_one(agent_show):
+    config, show, embedder = agent_show
+    calls, original = [], embedder.embed
+    embedder.embed = lambda texts: calls.append(list(texts)) or original(texts)
+    llm = ScriptedLLM(answer("ok"))
+    # the topic so far is sleep, the new question is about food: each gets one of the 2 first passages
+    make(agent_show, llm).ask("food", [Turn("sleep sleep sleep", "Sleep.")])
+    passages = first_prompt(llm).split("Passages from a first search:")[1]
+    assert "Episode #1 " in passages and "Episode #2 " in passages
+    assert calls == [["food", "sleep sleep sleep food"]]     # one embedding request
 
 
 def test_tool_turns_keep_the_model_reply_in_the_history(agent_show):

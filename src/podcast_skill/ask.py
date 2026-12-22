@@ -5,8 +5,8 @@
 
 It mirrors what SKILL.md step 4 asks Claude to do, in at most two LLM calls:
 
-1. The LLM rewrites the question into a few Hebrew search queries (and, for a follow-up, into a
-   question that stands on its own).
+1. The LLM rewrites the question into a few Hebrew search queries (and, later in a conversation,
+   into a question that stands on its own).
 2. The original question and the queries are embedded in one request, with the same model as
    the index.
 3. Each vector is searched; hits are merged by chunk (best score wins) and the best chunks,
@@ -44,7 +44,7 @@ You write search queries for a semantic search over automatic transcripts of a H
 
 Return JSON: {{"question": "...", "queries": ["...", ...]}}
 - "question": the user's question, rewritten so it stands on its own (resolve "it", "that episode"
-  and the like from the previous exchange, if one is given). Keep the user's language.
+  and the like from the conversation so far, if one is given). Keep the user's language.
 - "queries": exactly {n} short search queries in Hebrew. Use different wordings and synonyms of the
   topic, the way people say it in spoken Hebrew, not a word-for-word translation of the question.
   For example, for eating disorders: "הפרעות אכילה", "אכילה רגשית", "דיאטה וגוף".
@@ -96,6 +96,7 @@ DEFAULTS = {
     "expand_thinking_budget": None,
     "answer_max_tokens": 4096,
     "persona": None,
+    "history_turns": 6,              # earlier questions and answers of the conversation sent to the model
     # agent mode: search first, then the model may call tools (see agent.py)
     "mode": "pipeline",              # "agent" or "pipeline" (the fixed expand -> search -> answer)
     "max_turns": 3,                  # model calls per question at most; the last one must answer
@@ -177,15 +178,43 @@ class AskResult:
 
 @dataclass
 class Turn:
-    """A previous exchange, for follow-ups."""
+    """An earlier question and answer of the same conversation."""
     question: str
-    answer: str
+    answer: str      # as the model sees it later: no [1] markers, the sources named at the end
 
     @classmethod
     def after(cls, result: "AskResult") -> "Turn":
-        """The exchange a follow-up builds on. Without a written answer the follow-up still gets
-        the question, so it keeps the topic."""
-        return cls(result.standalone_question, result.answer or "(no answer was given)")
+        """The exchange as the next question sees it. The [1] markers are dropped, because numbers
+        mean other passages next time; the sources are named instead, so "that episode" can be found.
+        Without a written answer the question is still kept, so the topic is."""
+        if not result.answer:
+            return cls(result.standalone_question, "(no answer was given)")
+        answer = re.sub(r"[ \t]*" + _MARKER.pattern, "", result.answer)
+        sources = "; ".join(f"episode #{r.episode_id} \"{r.title}\" at {r.time}" for r in result.references)
+        return cls(result.standalone_question, answer + (f"\n(Sources: {sources})" if sources else ""))
+
+
+CONVERSATION_RULES = """\
+This is a later message in the same chat, so answer it as one:
+- Resolve "it", "that", "that episode" and the like from the conversation. If the message changes the
+  subject, answer the new subject and leave the old one.
+- Do not greet again or repeat what you already said; build on it. A short or narrow message gets a
+  short answer (the length and structure rules are for a new topic), and a thank-you gets a sentence.
+- You may refer to your earlier answers, but anything new must come from the passages below.
+"""
+
+
+def conversation_text(history: Sequence[Turn], rules: str = CONVERSATION_RULES) -> str:
+    """The conversation so far, for the top of a prompt ("" on the first question)."""
+    if not history:
+        return ""
+    turns = "\n\n".join(f"Listener: {t.question}\nYou: {t.answer}" for t in history)
+    return f"The conversation so far:\n\n{turns}\n\n{rules}\n"
+
+
+def in_context(question: str, history: Sequence[Turn]) -> str:
+    """The question with the two before it: what "and for a teenager?" needs for a useful search."""
+    return " ".join([*(t.question for t in history[-2:]), question])
 
 
 def _settings(config: dict[str, Any]) -> dict[str, Any]:
@@ -196,13 +225,10 @@ def _settings(config: dict[str, Any]) -> dict[str, Any]:
 # ---------------------------------------------------------------- steps
 
 
-def expand_question(llm: LLM, question: str, history: Optional[Turn], n: int,
+def expand_question(llm: LLM, question: str, history: Sequence[Turn], n: int,
                     thinking_budget: Optional[int] = None) -> tuple[str, list[str]]:
     """Step 1: standalone question + n Hebrew search queries."""
-    prompt = ""
-    if history:
-        prompt += f"Previous question: {history.question}\nPrevious answer: {history.answer}\n\n"
-    prompt += f"Question: {question}"
+    prompt = conversation_text(history, rules="") + f"Question: {question}"
     data = parse_json(llm.generate(EXPAND_SYSTEM.format(n=n), prompt, json_output=True,
                                    max_output_tokens=1024, thinking_budget=thinking_budget))
     if not isinstance(data, dict):
@@ -339,15 +365,18 @@ class Asker:
                     print(f"Keyword search is off: {exc!r}", file=sys.stderr)
             self.outlines = load_outlines(paths.root / str(self.settings["outlines_file"]))
 
-    def ask(self, question: str, history: Optional[Turn] = None, use_llm: bool = True,
+    def ask(self, question: str, history: Sequence[Turn] = (), use_llm: bool = True,
             max_llm_calls: Optional[int] = None) -> AskResult:
-        """`use_llm=False` skips the LLM and returns the episode list only (the hosted service does
+        """`history` is the conversation so far, oldest first; the last `ask.history_turns` are used.
+        `use_llm=False` skips the LLM and returns the episode list only (the hosted service does
         this once its daily Gemini budget is spent). `max_llm_calls` caps the model calls (what is
         left of the daily budget): with 1, the pipeline skips its query step and the agent its tools."""
         question = question.strip()
         if not question:
             raise ValueError("Question cannot be empty")
         s = self.settings
+        keep = int(s["history_turns"])
+        history = list(history)[-keep:] if keep > 0 else []
         if use_llm and max_llm_calls is not None and max_llm_calls < 1:
             use_llm = False
         if use_llm and s["mode"] == "agent":
@@ -356,14 +385,14 @@ class Asker:
             return run_agent(self, question, history, max_llm_calls)
 
         if not use_llm:
-            vectors = self.embedder.embed([question])
-            hits = self.index.search(vectors[0], int(s["top_per_query"]))
+            vectors = self.embedder.embed(list(dict.fromkeys([question, in_context(question, history)])))
+            hits = merge_hits([self.index.search(v, int(s["top_per_query"])) for v in vectors])
             result = AskResult(question, question, [], None, coverage=self.coverage)
             return self._fallback(result, hits, "The daily answer budget is used up")
 
         # 1. expand (on failure, search with the question alone and still try to answer)
         calls = 0
-        standalone, queries = question, []
+        standalone, queries = question, [in_context(question, history)] if history else []
         if max_llm_calls is None or max_llm_calls >= 2:
             calls += 1
             try:
@@ -382,9 +411,7 @@ class Asker:
         # 4. answer
         context, used = build_context(self.index, hits, self.episodes, int(s["context_chunks"]),
                                       bool(s["neighbours"]), int(s["max_context_chars"]))
-        prompt = ""
-        if history:
-            prompt += f"Previous question: {history.question}\nPrevious answer: {history.answer}\n\n"
+        prompt = conversation_text(history)
         prompt += f"Passages:\n\n{context}\n\nQuestion: {standalone}"
         try:
             data = parse_json(self.llm.generate(self.answer_system, prompt, json_output=True,
@@ -430,7 +457,7 @@ def format_result(result: AskResult) -> str:
 
 
 def render_page(results: Sequence[AskResult], show_title: str, model: str) -> str:
-    """One HTML page for one or more answers (a question and its follow-up). No transcript text."""
+    """One HTML page for one or more answers (a conversation). No transcript text."""
     from podcast_skill.report import STYLE, render_answer
 
     sections = []

@@ -15,6 +15,7 @@
           --me-bg:#2f5fc4; --me-fg:#fff; --host-bg:#222429; }
 }
 * { box-sizing:border-box; }
+[hidden] { display:none !important; }
 html, body { margin:0; }
 body { background:var(--bg); color:var(--fg); font:16px/1.6 system-ui,-apple-system,"Segoe UI",Arial,sans-serif;
        min-height:100vh; min-height:100dvh; display:flex; flex-direction:column; }
@@ -27,6 +28,7 @@ header.top .wrap { display:flex; align-items:center; gap:12px; padding-top:12px;
           display:flex; align-items:center; justify-content:center; font-weight:700; font-size:1.1rem; }
 .avatar.small { width:32px; height:32px; font-size:.95rem; }
 .who { min-width:0; }
+.new-chat { margin-inline-start:auto; flex:none; }
 .who h1 { font-size:1.05rem; margin:0; line-height:1.3; }
 .who .status { color:var(--muted); font-size:.85rem; }
 
@@ -95,6 +97,8 @@ dialog textarea { width:100%; min-height:120px; max-height:none; resize:vertical
 .notice.ok { background:var(--card); color:var(--fg); }
 .sysnote { color:var(--muted); font-size:.78rem; line-height:1.5; text-align:center; max-width:560px;
            margin:0 auto; padding:2px 8px; }
+.divider { display:flex; align-items:center; gap:12px; color:var(--muted); font-size:.82rem; }
+.divider::before, .divider::after { content:""; flex:1; border-top:1px solid var(--line); }
 .sysnote p { margin:.3em 0; }
 .sysnote a { color:var(--accent); }
 @media (max-width:520px) { body { font-size:15px; } .bubble { max-width:88%; } }
@@ -108,6 +112,7 @@ dialog textarea { width:100%; min-height:120px; max-height:none; resize:vertical
       <h1>{{TITLE}}</h1>
       <div class="status" id="host-line">{{HOST}}</div>
     </div>
+    <button type="button" class="copy new-chat" id="new-chat" hidden>שיחה חדשה</button>
   </div>
 </header>
 
@@ -132,7 +137,7 @@ dialog textarea { width:100%; min-height:120px; max-height:none; resize:vertical
       <button type="submit" class="send" id="ask-btn">שליחה</button>
     </form>
     <div class="meta">
-      <span>כל שאלה היא חיפוש חדש, בלי הקשר לשאלות הקודמות.</span>
+      <span>אפשר להמשיך ולשאול על התשובה, כמו בשיחה.</span>
       <span class="count" id="count">0/{{MAX_CHARS}}</span>
       <span class="left" id="left"></span>
       <button type="button" class="linkish" id="feedback-open" hidden>השאירו משוב אנונימי</button>
@@ -341,11 +346,11 @@ dialog textarea { width:100%; min-height:120px; max-height:none; resize:vertical
     return () => clearTimeout(slow);
   }
 
-  async function post(url, question) {
+  async function post(url, body) {
     let res;
     try {
       res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" },
-                               credentials: "same-origin", body: JSON.stringify({ question }) });
+                               credentials: "same-origin", body: JSON.stringify(body) });
     } catch (e) {
       return { ok: false, data: { error: "network" } };
     }
@@ -366,7 +371,21 @@ dialog textarea { width:100%; min-height:120px; max-height:none; resize:vertical
   });
 
   let busy = false;
-  // Every question is a new, independent search: no history is sent, and there are no follow-ups.
+  // The server keeps the conversation; the page only holds its id. A reload starts a new one.
+  let conversation = null;
+
+  function divider(text) { return el("div", { class: "divider" }, text); }
+
+  $("new-chat").addEventListener("click", () => {
+    if (busy) return;
+    conversation = null;
+    $("new-chat").hidden = true;
+    const line = divider("שיחה חדשה");
+    chat.append(line);
+    line.scrollIntoView({ behavior: "smooth", block: "end" });
+    qBox.focus();
+  });
+
   $("ask-form").addEventListener("submit", async (ev) => {
     ev.preventDefault();
     const question = qBox.value.trim();
@@ -374,14 +393,16 @@ dialog textarea { width:100%; min-height:120px; max-height:none; resize:vertical
     busy = true;
     const btn = $("ask-btn");
     btn.disabled = true;
+    $("new-chat").disabled = true;
     qBox.value = ""; count.textContent = `0/${MAX}`; resize();
     addMessage("me", question);
     const bubble = addMessage("host");
     const stop = typing(bubble);
-    const { ok, data } = await post("/api/ask", question);
+    const { ok, data } = await post("/api/ask", { question, conversation_id: conversation });
     stop();
     busy = false;
     btn.disabled = false;
+    $("new-chat").disabled = false;
     if (!ok) {
       bubble.replaceChildren(el("div", { class: "notice err" }, MESSAGES[data.error] || data.message || MESSAGES.unavailable));
       if (data.error === "daily_limit") setLeft(0);
@@ -389,6 +410,11 @@ dialog textarea { width:100%; min-height:120px; max-height:none; resize:vertical
       return;
     }
     setLeft(data.questions_left);
+    if (conversation && data.conversation_id !== conversation) {   // expired on the server
+      bubble.parentElement.previousElementSibling.before(divider("השיחה הקודמת כבר לא שמורה, אז זו שיחה חדשה"));
+    }
+    conversation = data.conversation_id;
+    $("new-chat").hidden = false;
     fillAnswer(bubble, data);
     bubble.parentElement.scrollIntoView({ behavior: "smooth", block: "start" });
     qBox.focus();

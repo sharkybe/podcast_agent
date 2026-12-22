@@ -15,6 +15,9 @@
 3. At most `max_turns` model calls (fewer when the daily Gemini budget is short). On the last one
    the tools are switched off, so the model has to answer.
 
+Later in a conversation the earlier questions and answers go at the top of the prompt, and the first
+search runs twice: with the question alone and with the questions before it (`first_search`).
+
 Every passage the model sees has an id (P1, P2, ...) that stays the same across turns. The answer
 cites them as [P3]; the markers are renumbered [1], [2], ... and become references (episode,
 date, time). As in the pipeline, transcript text never leaves the server.
@@ -28,7 +31,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Optional, Sequence
 
 from podcast_skill.ask import (
-    ANSWER_RULES, AskResult, Reference, Turn, _fallback_references, build_answer_system, merge_hits,
+    ANSWER_RULES, AskResult, Reference, Turn, _fallback_references, build_answer_system, conversation_text,
+    in_context, merge_hits,
 )
 from podcast_skill.chunking import format_time
 from podcast_skill.index import ChunkHit, stitch
@@ -67,6 +71,12 @@ OUTLINE_HINT = """
 AGENT_RULES = ANSWER_RULES.format(not_covered=", with no markers", marker="[P3]", marker_of="id")
 
 _MARKER = re.compile(r"\[\s*(P?\d+(?:\s*,\s*P?\d+)*)\s*\]", re.IGNORECASE)
+
+SEARCH_HINT = """\
+- The first search only knew the listener's words. If its passages miss what the message means in this
+  conversation, call search_transcripts with queries that spell the subject out.
+
+"""
 
 PASSAGES_FOUND = "Passages from a first search:"
 
@@ -374,18 +384,31 @@ def renumber_passage_markers(answer: str, known: Sequence[str]) -> tuple[str, li
     return text.strip(), order
 
 
-def run_agent(asker: "Asker", question: str, history: Optional[Turn], max_llm_calls: Optional[int]) -> AskResult:
+def interleave(rankings: Sequence[Sequence[ChunkHit]]) -> list[ChunkHit]:
+    """One from each ranking in turn, without repeats: each gets an equal share of the top."""
+    picked: dict[int, ChunkHit] = {}
+    for rank in range(max((len(r) for r in rankings), default=0)):
+        for ranking in rankings:
+            if rank < len(ranking):
+                picked.setdefault(ranking[rank].chunk_id, ranking[rank])
+    return list(picked.values())
+
+
+def run_agent(asker: "Asker", question: str, history: Sequence[Turn], max_llm_calls: Optional[int]) -> AskResult:
     s = asker.settings
     top = int(s["top_per_query"])
     keyword = asker.keyword
 
     vectors_of: dict[str, Any] = {}
 
-    def search(queries: Sequence[str], episode_id: Optional[int], k: int) -> list[ChunkHit]:
-        """Vector search for each query (one embedding request) fused with keyword search."""
+    def embed(queries: Sequence[str]) -> None:
         missing = [q for q in dict.fromkeys(queries) if q not in vectors_of]
         if missing:
             vectors_of.update(zip(missing, asker.embedder.embed(missing)))
+
+    def search(queries: Sequence[str], episode_id: Optional[int], k: int) -> list[ChunkHit]:
+        """Vector search for each query (one embedding request) fused with keyword search."""
+        embed(queries)
         vectors = [vectors_of[q] for q in queries]
         episode_ids = [episode_id] if episode_id is not None else None
         by_meaning = merge_hits([asker.index.search(v, k, episode_ids=episode_ids) for v in vectors])
@@ -397,10 +420,15 @@ def run_agent(asker: "Asker", question: str, history: Optional[Turn], max_llm_ca
         return [hit for chunk_id, score in fused if (hit := asker.index.hit(chunk_id, score)) is not None]
 
     run = AgentRun(asker, search)
-    texts = [question]
-    if history:   # a follow-up: also search with the previous question for context
-        texts.append(f"{history.question} {question}")
-    first_hits = search(texts, None, top)
+    # Later in a conversation: also search with the questions before this one. The two searches share
+    # the first passages equally, so "and for a teenager?" keeps its topic and a new topic isn't drowned.
+    texts = [question, in_context(question, history)] if history else [question]
+    embed(texts)   # both in one request
+
+    def first_search(episode_id: Optional[int]) -> list[ChunkHit]:
+        return interleave([search([text], episode_id, top) for text in texts])
+
+    first_hits = first_search(None)
     result = AskResult(question, question, [], None, coverage=asker.coverage)
 
     turns = int(s["max_turns"])
@@ -411,9 +439,9 @@ def run_agent(asker: "Asker", question: str, history: Optional[Turn], max_llm_ca
     system = build_agent_system(s, turns, has_outlines)
     tools = tool_specs(has_outlines)
 
-    prompt = ""
-    if history:
-        prompt += f"Previous question: {history.question}\nPrevious answer: {history.answer}\n\n"
+    prompt = conversation_text(history)
+    if history and turns > 1:   # with one turn the tools are off
+        prompt = prompt.rstrip("\n") + "\n" + SEARCH_HINT
     # An episode named in the question (number, title, "the latest"): its own passages come first
     budget = int(s["first_passages"])
     named = episodes_in_question(question, asker.episodes, asker.index.searchable_episodes)
@@ -422,7 +450,7 @@ def run_agent(asker: "Asker", question: str, history: Optional[Turn], max_llm_ca
         intro = [c for c in asker.index.episode_chunks(episode_id)[:1] if (episode_id, c.chunk_index) not in run.shown]
         if intro:   # how the episode opens usually says what it is about
             own.append(run.add(episode_id, run.with_next(intro[0]), " (the start of the episode)"))
-        own += run.present(search(texts, episode_id, top), max(2, budget // (2 * len(named))))
+        own += run.present(first_search(episode_id), max(2, budget // (2 * len(named))))
         outline = asker.outlines.get(episode_id)
         prompt += (f"The question is about {run._episode_header(episode_id)} ({how}). Answer about that episode; "
                    f"read more of it with read_section{' or episode_outline' if outline else ''} if needed.\n\n")

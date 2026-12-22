@@ -80,12 +80,12 @@ def test_expand_failure_still_answers_with_the_question_alone(config, indexed):
     assert result.queries == []
 
 
-def test_follow_up_sends_previous_exchange(config, indexed):
+def test_later_question_sends_the_conversation(config, indexed):
     paths, embedder = indexed
     llm = FakeLLM()
-    Asker(config, paths, embedder=embedder, llm=llm).ask("and sleep?", Turn("what about food?", "Food [1]."))
+    Asker(config, paths, embedder=embedder, llm=llm).ask("and sleep?", [Turn("what about food?", "Food.")])
     for _, prompt in llm.prompts:
-        assert "Previous question: what about food?" in prompt
+        assert "Listener: what about food?\nYou: Food." in prompt
 
 
 def test_not_covered_answer_has_no_references(config, indexed):
@@ -133,8 +133,25 @@ def test_follow_up_after_a_failed_answer_keeps_the_topic(config, indexed):
     assert first.fallback
     llm = FakeLLM()
     asker.llm = llm
-    asker.ask("and for kids?", Turn.after(first))
-    assert "Previous question: what about food?" in llm.prompts[0][1]
+    asker.ask("and for kids?", [Turn.after(first)])
+    assert "Listener: what about food?" in llm.prompts[0][1]
+
+
+def test_turn_after_names_the_sources_instead_of_markers(config, indexed):
+    paths, embedder = indexed
+    turn = Turn.after(Asker(config, paths, embedder=embedder, llm=FakeLLM()).ask("food?"))
+    assert turn.answer == 'They talk about food.\n(Sources: episode #1 "Episode 1" at 0:00)'
+
+
+def test_only_the_last_turns_are_sent(config, indexed):
+    paths, embedder = indexed
+    config["ask"] = {"history_turns": 2}
+    llm = FakeLLM()
+    history = [Turn(f"question {i}", f"answer {i}") for i in range(4)]
+    Asker(config, paths, embedder=embedder, llm=llm).ask("and now?", history)
+    prompt = llm.prompts[-1][1]
+    assert "question 1" not in prompt
+    assert prompt.index("question 2") < prompt.index("question 3") < prompt.index("and now?")
 
 
 def test_build_llm_notes_a_model_outside_free_models(capsys):

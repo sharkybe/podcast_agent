@@ -5,7 +5,7 @@ import threading
 
 import pytest
 
-from podcast_skill.server.store import Conversation, MemoryStore
+from podcast_skill.server.store import MemoryStore
 
 DAY = dt.date(2026, 11, 26)
 
@@ -22,7 +22,7 @@ def store(request):
         return MemoryStore()
     psycopg = pytest.importorskip("psycopg")
     with psycopg.connect(request.param, autocommit=True) as conn:
-        conn.execute("DROP TABLE IF EXISTS usage, conversations, answer_cache, feedback")
+        conn.execute("DROP TABLE IF EXISTS usage, conversations, turns, answer_cache, feedback")
     from podcast_skill.server.store import PostgresStore
 
     return PostgresStore(request.param)
@@ -49,22 +49,22 @@ def test_take_under_concurrency_never_exceeds_the_limit(store):
     assert store.count(DAY, "user", "u") == 3
 
 
-def test_conversations_and_follow_ups(store):
-    store.save_conversation(Conversation("c1", "u", "q", "a", 0), DAY)
-    assert store.get_conversation("c1").question == "q"
-    assert not store.take_follow_up("c1", "someone-else", 1)
-    assert store.take_follow_up("c1", "u", 1)
-    assert not store.take_follow_up("c1", "u", 1)
-    store.give_back_follow_up("c1")
-    assert store.get_conversation("c1").follow_ups == 0
+def test_turns_are_kept_in_order_per_conversation_and_user(store):
+    for i in range(4):
+        store.add_turn("c1", "u", f"q{i}", f"a{i}", DAY)
+    store.add_turn("c2", "u", "other", "a", DAY)
+    assert store.get_turns("c1", "u", 10) == [(f"q{i}", f"a{i}") for i in range(4)]
+    assert store.get_turns("c1", "u", 2) == [("q2", "a2"), ("q3", "a3")]
+    assert store.get_turns("c1", "u", 0) == []
+    assert store.get_turns("c1", "someone-else", 10) == []
 
 
 def test_cleanup(store):
     store.take(DAY, [("user", "u", 5)])
-    store.save_conversation(Conversation("old", "u", "q", "a", 0), DAY)
+    store.add_turn("old", "u", "q", "a", DAY)
     store.cleanup(DAY + dt.timedelta(days=1))
     assert store.count(DAY, "user", "u") == 0
-    assert store.get_conversation("old") is None
+    assert store.get_turns("old", "u", 10) == []
 
 
 def test_feedback_is_kept_newest_first(store):

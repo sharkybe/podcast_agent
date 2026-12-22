@@ -72,7 +72,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     a = sub.add_parser("ask", help="Answer a question without Claude (Gemini free tier), with episode references")
     a.add_argument("question", help="The question, in any language")
-    a.add_argument("--follow-up", action="append", default=[], help="A follow-up question (repeatable; each sees the previous answer)")
+    a.add_argument("--follow-up", action="append", default=[], help="A follow-up question (repeatable; each sees the conversation so far)")
     a.add_argument("--html", action="store_true", help="Also write an HTML page to artifacts/<show>/answers/")
     a.add_argument("--out", help="Output .html path (implies --html)")
     a.add_argument("--json", action="store_true", help="Print the results as JSON")
@@ -205,11 +205,11 @@ def main(argv: list[str] | None = None) -> int:
             config.setdefault("ask", {})["mode"] = args.mode
         try:
             asker = ask_step.Asker(config, paths, llm=build_llm(config, args.llm_model))
-            results, history = [], None
+            results, history = [], []
             for question in [args.question, *args.follow_up]:
                 result = asker.ask(question, history)
                 results.append(result)
-                history = ask_step.Turn.after(result)
+                history.append(ask_step.Turn.after(result))
         except (FileNotFoundError, RuntimeError, ValueError) as exc:
             raise SystemExit(f"ERROR: {exc}")
         if args.json:

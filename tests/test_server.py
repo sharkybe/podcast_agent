@@ -56,7 +56,7 @@ def test_ask_returns_answer_references_and_sets_cookie(setup):
     data = r.json()
     assert data["answer"] == "They talk about food [1]."
     assert data["references"][0]["episode_id"] == 1
-    assert data["questions_left"] == 2 and data["follow_ups_left"] == 1
+    assert data["questions_left"] == 2 and data["conversation_id"]
     assert data["fallback"] is False
     assert "error" not in data
     assert "food food food" not in r.text          # never transcript text
@@ -84,25 +84,38 @@ def test_ip_cap_applies_across_cookies(setup):
     assert ask(make(), "q-other-ip", ip="5.6.7.8").status_code == 200
 
 
-def test_one_follow_up_per_question(setup):
+def say(client, question, conversation_id):
+    return client.post("/api/ask", json={"question": question, "conversation_id": conversation_id}).json()
+
+
+def test_conversation_continues_over_several_questions(setup):
     make, llm, *_ = setup
     client = make()
     first = ask(client).json()
-    r = client.post(f"/api/ask/{first['id']}/follow-up", json={"question": "and kids?"})
-    assert r.status_code == 200
-    assert r.json()["follow_ups_left"] == 0
-    assert r.json()["questions_left"] == 2          # a follow-up is not one of the 10 questions
-    assert "Previous question: what about food?" in llm.prompts[-1][1]
-    again = client.post(f"/api/ask/{first['id']}/follow-up", json={"question": "and more?"})
-    assert again.status_code == 429 and again.json()["error"] == "follow_up_used"
+    second = say(client, "and kids?", first["conversation_id"])
+    third = say(client, "and at night?", first["conversation_id"])
+    assert first["conversation_id"] == second["conversation_id"] == third["conversation_id"]
+    assert [d["questions_left"] for d in (first, second, third)] == [2, 1, 0]   # every message counts
+    prompt = llm.prompts[-1][1]
+    assert prompt.index("Listener: what about food?") < prompt.index("Listener: and kids?") < prompt.index("and at night?")
 
 
-def test_follow_up_needs_the_same_browser(setup):
-    make, *_ = setup
+def test_question_without_an_id_starts_a_new_conversation(setup):
+    make, llm, *_ = setup
+    client = make()
+    first = ask(client).json()
+    second = ask(client, "sleep?").json()
+    assert first["conversation_id"] != second["conversation_id"]
+    assert "Listener:" not in llm.prompts[-1][1]
+
+
+def test_someone_elses_or_unknown_conversation_starts_a_new_one(setup):
+    make, llm, *_ = setup
     first = ask(make()).json()
-    other = make()
-    r = other.post(f"/api/ask/{first['id']}/follow-up", json={"question": "and kids?"})
-    assert r.status_code == 404
+    for conv_id in (first["conversation_id"], "nope"):
+        data = say(make(), "and kids?", conv_id)
+        assert data["conversation_id"] not in (first["conversation_id"], "nope")
+        assert "Listener:" not in llm.prompts[-1][1]
 
 
 def test_llm_failure_does_not_count(setup):
@@ -113,12 +126,11 @@ def test_llm_failure_does_not_count(setup):
     assert data["fallback"] is True and data["fallback_reason"] == "llm_unavailable"
     assert data["answer"] is None and data["references"]
     assert data["questions_left"] == 3
-    # the follow-up stays available after a failed follow-up, too
+    # the conversation goes on after it, and keeps the topic
     llm.fail = set()
-    first = ask(client, "something else").json()
-    llm.fail = {"answer"}
-    r = client.post(f"/api/ask/{first['id']}/follow-up", json={"question": "and kids?"}).json()
-    assert r["fallback"] is True and r["follow_ups_left"] == 1
+    again = say(client, "and kids?", data["conversation_id"])
+    assert again["fallback"] is False and again["conversation_id"] == data["conversation_id"]
+    assert "Listener: what about food?" in llm.prompts[-1][1]
 
 
 def test_global_budget_gives_episode_list_without_calling_the_llm(setup):
@@ -242,7 +254,6 @@ def test_home_greets_as_the_host(setup):
     make, *_ = setup
     page = make(host_name='עינת "x" <b>').get("/").text
     assert "עינת &quot;x&quot; &lt;b&gt;" in page and "<b>" not in page
-    assert "/follow-up" not in page                  # every question is a new search
 
 
 def test_home_without_a_host_name(config, show):  # noqa: F811
