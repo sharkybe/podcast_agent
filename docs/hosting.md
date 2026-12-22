@@ -13,8 +13,7 @@ and dark theme and no build step or outside scripts. It looks like a chat with t
 - an opening message: "Hi, this is <host>'s virtual bot. You probably know my podcast <show>
   (linked to `server.podcast_url`, or the Spotify show page from `show.json`). This chat is for
   asking me about anything that came up in the episodes...", followed by a small note: answers are written automatically by Gemini from automatic
-  transcripts, questions go to Cloudflare and Google and Google's free tier may use them, the number of
-  searchable episodes, and a link to the skill for Claude Pro users (`server.skill_url`);
+  transcripts, and the number of searchable episodes;
 - a message box pinned to the bottom (Enter sends, Shift+Enter is a new line) with a character
   counter and "questions left today: 7 of 10";
 - every question is a new, independent search: no history is sent and the page offers no
@@ -27,6 +26,7 @@ and dark theme and no build step or outside scripts. It looks like a chat with t
   relevant episodes;
 - a "leave anonymous feedback" link under the message box that opens a text box; the server
   saves the text in its database (see "Feedback" below);
+- a link to the GitHub repo at the bottom (`server.repo_url`);
 - a typing indicator, and "the server is waking up, this can take up to a minute" when a request
   takes more than 8 seconds (Render's free plan sleeps when idle).
 

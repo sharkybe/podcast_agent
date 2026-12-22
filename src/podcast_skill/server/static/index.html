@@ -82,7 +82,8 @@ button.send:disabled { opacity:.5; cursor:default; }
 
 .linkish { font:inherit; background:none; border:0; padding:0; color:var(--accent); cursor:pointer;
            text-decoration:underline; text-underline-offset:2px; }
-#feedback-open { flex-basis:100%; text-align:start; }
+.foot { flex-basis:100%; display:flex; gap:12px; }
+.repo { margin-inline-start:auto; color:var(--accent); text-underline-offset:2px; }
 dialog { width:min(92vw, 480px); border:1px solid var(--line); border-radius:16px; padding:18px 20px;
          background:var(--bg); color:var(--fg); }
 dialog::backdrop { background:rgba(0,0,0,.45); }
@@ -118,9 +119,7 @@ dialog textarea { width:100%; min-height:120px; max-height:none; resize:vertical
   </div>
   <aside class="sysnote">
     <p>התשובות נכתבות אוטומטית על ידי Gemini מתוך תמלולים אוטומטיים של הפרקים, ולכן עלולות להיות בהן טעויות. כדאי לבדוק בפרק עצמו.</p>
-    <p>השאלות נשלחות ל-Cloudflare (לחיפוש) ול-Google (לכתיבת התשובה). בשכבה החינמית Google עשויה להשתמש בהן לשיפור המוצרים שלה, אז אל תכתבו פרטים אישיים.</p>
     <p id="coverage">{{COVERAGE}}</p>
-    <p>יש לכם Claude Pro? אפשר להתקין את <a href="{{SKILL_URL}}" rel="noopener">הסקיל</a> ולשאול את Claude ישירות, בלי מגבלת שאלות.</p>
   </aside>
 </main>
 
@@ -135,7 +134,10 @@ dialog textarea { width:100%; min-height:120px; max-height:none; resize:vertical
       <span>כל שאלה היא חיפוש חדש, בלי הקשר לשאלות הקודמות.</span>
       <span class="count" id="count">0/{{MAX_CHARS}}</span>
       <span class="left" id="left"></span>
-      <button type="button" class="linkish" id="feedback-open" hidden>השאירו משוב אנונימי</button>
+      <div class="foot">
+        <button type="button" class="linkish" id="feedback-open" hidden>השאירו משוב אנונימי</button>
+        <a class="repo" href="{{REPO_URL}}" target="_blank" rel="noopener">הקוד ב-GitHub</a>
+      </div>
     </div>
   </div>
 </div>
