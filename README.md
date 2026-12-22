@@ -136,79 +136,49 @@ Once transcripts are indexed, you can answer questions about the podcast in two 
 
 **Usage:** Ask Claude a question about the podcast ("in which episodes do they talk about parenthood?") and it will follow the steps in `SKILL.md` automatically.
 
-### Option B — Using Gemini API (standalone LLM)
+### Option B — `ask`, with the Gemini free tier
 
-A standalone `ask` command that calls an LLM API directly, built on top of the same search infrastructure. This would be a new CLI command that:
+`ask` answers without Claude, with Gemini's free tier and the same index. It is what the hosted chat
+page runs. It has two modes (`ask.mode` in `config.yaml`):
 
-1. Runs `search` internally (embedding the query, retrieving top-k passages).
-2. Passes the retrieved passages to an LLM API (Gemini, OpenAI Chat, etc.) with a system prompt.
-3. Returns the LLM's answer to the user.
+- **agent** (default, `src/podcast_skill/agent.py`): search first, then let Gemini look further.
+  1. The question is embedded once and searched two ways, by meaning (vectors) and by words (a
+     SQLite FTS5 keyword index, `<index>.db.fts`), and the rankings are fused. No model call yet.
+  2. Gemini gets the best 8 passages and five tools. Most questions are answered right away, in one
+     call. When the passages are not enough it can call:
+     - `search_transcripts`: up to 3 Hebrew phrasings in one call, optionally inside one episode;
+     - `read_around`: the chunks before and after a passage, as one stretch;
+     - `read_section`: a stretch of an episode by time;
+     - `episode_outline`: an episode's summary and sections (only once `outlines.json` exists);
+     - `find_episodes`: episodes by title words, number, dates, or the latest ones.
+     Only `search_transcripts` calls an API (one embedding request); the rest read local data.
+  3. At most 3 Gemini calls per question (`ask.max_turns`); on the last one tools are off, so it
+     has to answer. Passages keep their id (`[P3]`) across turns, and the answer's markers become
+     references (episode, date, time).
+- **pipeline**: Gemini writes 3 search queries, they are searched, and Gemini answers: always 2 calls.
 
-**How it would work (conceptual):**
+If Gemini is busy or over its limit, the answer is a list of the most relevant episodes instead.
 
 ```bash
-# Example: a future `ask` command
-.venv/bin/python -m podcast_skill ask "what do they say about eating disorders?" \
-    --provider gemini \
-    --model gemini-2.0-flash \
-    --show my-show
+# GEMINI_API_KEY in .env (free key from https://aistudio.google.com/apikey)
+.venv/bin/python -m podcast_skill ask "your question"                  # --mode pipeline to compare
+.venv/bin/python -m podcast_skill outline --limit 100                  # episode outlines for agent mode (one call each)
+PYTHONPATH=src .venv/bin/python scripts/compare_answer_modes.py --data-dir "<show folder>" "question" ...
 ```
 
-**Implementation sketch:**
-
-```python
-# src/podcast_skill/ask.py (future)
-from podcast_skill.index import search_episodes
-
-def ask(config, paths, query, provider="gemini", model=None):
-    # 1. Search for relevant passages
-    hits = search_episodes(config, paths, query, top_chunks=30)
-    
-    # 2. Build a prompt from the passages
-    passages_text = format_passages(hits)
-    system_prompt = (
-        "You are answering questions about a podcast. "
-        "Answer only from the passages below, citing episode ID and timestamp."
-    )
-    
-    # 3. Call the LLM API (Gemini example)
-    from google import genai
-    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
-    response = client.models.generate_content(
-        model=model or "gemini-2.0-flash",
-        contents=f"{system_prompt}\n\nPassages:\n{passages_text}\n\nQuestion: {query}"
-    )
-    
-    return response.text
-```
-
-**Pros:**
-- Fully automatable — no interactive agent needed.
-- Can be called from scripts, web apps, or other tools.
-- Gemini is cost-effective for this use case (generous free tier).
-
-**Cons:**
-- Requires implementing a new `ask` CLI command and LLM integration.
-- Less flexible than Claude: the agent can't dynamically adjust search queries mid-answer (unless you build that in).
-- You need a Gemini API key (`GEMINI_API_KEY` in `.env`).
-
-**Setup (when implemented):**
-```bash
-# In .env (gitignored)
-GEMINI_API_KEY=AIza...
-
-# Then:
-.venv/bin/python -m podcast_skill ask "your question" --provider gemini
-```
+`outline` writes `artifacts/<show>/outlines.json`, one Gemini call per episode, saving after each one
+and continuing where it stopped. The free tier allows about 500 calls a day, so run it in batches
+(`--limit`, default 100), ideally with a key from a separate Google Cloud project so it doesn't use up
+the live site's daily calls. Copy the file into the data repo's show folder to use it on the server.
 
 ### Comparison
 
 | | Option A (Claude) | Option B (Gemini API) |
 |---|---|---|
-| **Setup** | None — just follow SKILL.md | New `ask` command + API key |
+| **Setup** | None — just follow SKILL.md | Gemini API key (free) |
 | **Cost** | Embedding only (free tier) | Embedding + LLM API calls (free tiers) |
 | **Automation** | Interactive agent only | Standalone CLI command |
-| **Flexibility** | Claude adapts queries dynamically | Fixed pipeline (search → answer) |
+| **Flexibility** | Claude adapts queries dynamically | Search first, then up to 2 rounds of tools |
 | **Best for** | Ad-hoc exploration, complex questions | Scripts, integrations, batch Q&A |
 
 ## Commands reference
@@ -222,6 +192,8 @@ GEMINI_API_KEY=AIza...
 | `passage EPISODE --from T [--to T]` | Read a transcript stretch around a timestamp. |
 | `status [--show SLUG]` | Show coverage: how many episodes are done/unavailable/failed. |
 | `report [questions...]` | Run questions as searches, write an HTML report page. |
+| `ask "<question>" [--mode agent\|pipeline]` | Answer with Gemini (free tier), with references. |
+| `outline [--limit N]` | Write episode outlines for agent mode (one Gemini call per episode). |
 
 ## Configuration (`config.yaml`)
 

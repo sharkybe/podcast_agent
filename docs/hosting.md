@@ -50,15 +50,20 @@ Errors are JSON `{"error": code, "message": ...}`: `400 empty_question` / `quest
 
 ## Limits
 
-Set in `config.yaml` under `server:`. All reset at midnight Israel time.
+Set in `config.yaml` under `server:`. All reset at midnight Israel time, except the Gemini call count (midnight Pacific).
 
 - 10 questions a day per user. The user is a random id in an `HttpOnly` cookie.
 - 30 questions a day per IP (IPs are stored only as salted hashes; IPv6 is grouped by /64), so
   clearing cookies doesn't give unlimited questions.
 - 1 follow-up per question. Follow-ups don't count as questions.
-- 300 Gemini answers a day for the whole service, to stay inside the free tier. Past that,
-  questions get the list of relevant episodes without a written answer (`fallback_reason: daily_budget`)
-  and don't count.
+- 300 Gemini answers a day for the whole service, and 450 Gemini calls (`gemini_calls_per_day`):
+  an answer takes 1 to 3 calls in agent mode, 2 in pipeline mode. The calls are counted on the
+  Pacific date, because Google's free-tier day resets at midnight Pacific (10:00 in Israel). Past
+  either limit, questions get the list of relevant episodes without a written answer
+  (`fallback_reason: daily_budget`) and don't count. With one call left, the answer is written
+  without tools (agent mode) or without the query step (pipeline mode).
+- At most 14 Gemini calls a minute (`gemini_calls_per_minute`; the free tier allows about 15). A call
+  past it waits up to 8 seconds for a free slot, else the answer falls back to the episode list.
 - Questions up to 300 characters.
 - When Gemini fails (busy, rate limit), the result lists episodes (`fallback_reason: llm_unavailable`)
   and neither the question nor the follow-up is counted.
@@ -92,7 +97,13 @@ data/Einat Natan/
   episodes.csv
   show.json
   index/bge-m3.db                           # built with `index` (Cloudflare Workers AI bge-m3)
+  index/bge-m3.db.fts                       # keyword index, made by fetch_data.sh (not in the data repo)
+  outlines.json                             # optional: episode outlines from `outline` (agent mode)
 ```
+
+`fetch_data.sh` builds the keyword index next to the vector index at build time (`python -m
+podcast_skill.keyword <index.db>`); if that fails, the server builds it when it starts. It is a
+SQLite FTS5 index with the trigram tokenizer, kept on disk, so it adds almost no RAM.
 
 The server uses the index of `index.embedding_model` (`bge-m3.db`) when it is there, else the smallest
 `.db` in `data/<show>/index/`, and embeds questions with the model stored in that file. An index built
