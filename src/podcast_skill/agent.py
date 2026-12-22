@@ -74,7 +74,8 @@ _MARKER = re.compile(r"\[\s*(P?\d+(?:\s*,\s*P?\d+)*)\s*\]", re.IGNORECASE)
 
 SEARCH_HINT = """\
 - The first search only knew the listener's words. If its passages miss what the message means in this
-  conversation, call search_transcripts with queries that spell the subject out.
+  conversation, call search_transcripts with queries that spell the subject out. If it is about an
+  episode from the conversation, give that episode's number.
 
 """
 
@@ -361,9 +362,41 @@ def episodes_in_question(question: str, episodes: dict, searchable: set[int], li
     return found[:limit]
 
 
+_MENTIONED = re.compile(r"פרק\s+(?:הזה|ההוא)\b|פרק\s+(?:ה(?P<nth>ראשון|שני|שלישי|אחרון)\s+)?ש(?:הזכרת|ציינת|אמרת|המלצת)"
+                        r"|\b(?:that|this) episode\b", re.IGNORECASE)
+_NTH = {"ראשון": 0, "שני": 1, "שלישי": 2, "אחרון": -1}
+
+
+def episode_from_conversation(question: str, history: Sequence[Turn], searchable: set[int]) -> Optional[tuple[int, str]]:
+    """The episode meant by "that episode" (the first one named in the latest answer that names any) or
+    "the first episode you mentioned" (counted over the conversation). Found in code, because the
+    model tends to search for those words instead of opening the episode."""
+    match = _MENTIONED.search(question)
+    if not match:
+        return None
+    named: list[list[int]] = []   # per answer: the episodes in its text, else in its sources
+    for turn in history:
+        text, _, sources = turn.answer.partition("\n(Sources:")
+        for part in (text, sources):
+            ids = [int(n) for n in _EPISODE_NUMBER.findall(part) if int(n) in searchable]
+            if ids:
+                named.append(list(dict.fromkeys(ids)))
+                break
+    if not named:
+        return None
+    nth = match.group("nth")
+    if nth is None:
+        return named[-1][0], "mentioned earlier in the conversation"
+    in_order = list(dict.fromkeys(e for ids in named for e in ids))
+    index = _NTH[nth]
+    return (in_order[index], "mentioned earlier in the conversation") if index < len(in_order) else None
+
+
 def renumber_passage_markers(answer: str, known: Sequence[str]) -> tuple[str, list[str]]:
     """[P3] markers (also [3] or [P3, P5]) -> [1], [2], ... in order of first use. Unknown ids are
     dropped. Returns the text and the passage ids in reference order."""
+    # the model sometimes writes the P of an id as a Hebrew letter: [פ7]
+    answer = re.sub(r"\[[\sPpפ\d,]+\]", lambda m: m.group().replace("פ", "P"), answer)
     known_set = set(known)
     order: list[str] = []
 
@@ -444,7 +477,9 @@ def run_agent(asker: "Asker", question: str, history: Sequence[Turn], max_llm_ca
         prompt = prompt.rstrip("\n") + "\n" + SEARCH_HINT
     # An episode named in the question (number, title, "the latest"): its own passages come first
     budget = int(s["first_passages"])
-    named = episodes_in_question(question, asker.episodes, asker.index.searchable_episodes)
+    searchable = asker.index.searchable_episodes
+    mentioned = episode_from_conversation(question, history, searchable)
+    named = [mentioned] if mentioned else episodes_in_question(question, asker.episodes, searchable)
     for episode_id, how in named:
         own = []
         intro = [c for c in asker.index.episode_chunks(episode_id)[:1] if (episode_id, c.chunk_index) not in run.shown]

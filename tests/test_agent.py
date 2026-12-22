@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from podcast_skill.agent import renumber_passage_markers
+from podcast_skill.agent import episode_from_conversation, renumber_passage_markers
 from podcast_skill.ask import Asker, Turn
 from podcast_skill.index import VectorIndex, index_show, stitch
 from podcast_skill.keyword import KeywordIndex, build_keyword_index, keyword_file, query_terms, rrf
@@ -248,6 +248,44 @@ def test_renumber_passage_markers():
     text, order = renumber_passage_markers("A [P3]. B [P1, p3]. C [2] D [P9].", ["P1", "P2", "P3"])
     assert text == "A [1]. B [2, 1]. C [3] D."
     assert order == ["P3", "P1", "P2"]
+
+
+def test_markers_with_a_hebrew_letter_still_count():
+    text, order = renumber_passage_markers("A [פ3, P1]. B [פ1]. [פרק 3]", ["P1", "P2", "P3"])
+    assert text == "A [1, 2]. B [2]. [פרק 3]"
+    assert order == ["P3", "P1"]
+
+
+def test_episode_from_conversation():
+    history = [Turn("q", 'בפרק 10 וגם בפרק 24 דיברתי\n(Sources: episode #64 "x" at 2:11)'),
+               Turn("q", 'כן.\n(Sources: episode #141 "y" at 1:00)')]
+    known = {10, 24, 64, 141}
+
+    def found(question):
+        hit = episode_from_conversation(question, history, known)
+        return hit and hit[0]
+
+    assert found("ספרי לי עוד על הפרק הראשון שהזכרת") == 10
+    assert found("ומה עם הפרק השני שהזכרת?") == 24
+    assert found("הפרק האחרון שהזכרת") == 141
+    assert found("מה עוד היה בפרק הזה?") == 141
+    assert found("באיזה פרק דיברת על שינה?") is None
+    assert found("על מה היה הפרק האחרון?") is None          # the show's latest, not the conversation's
+    assert episode_from_conversation("הפרק הזה", [], known) is None
+
+
+def test_that_episode_opens_its_own_passages(agent_show):
+    llm = ScriptedLLM(answer("ok"))
+    make(agent_show, llm).ask("ספרי עוד על הפרק הזה", [Turn("food?", "דיברתי על זה בפרק 3.")])
+    assert "The question is about Episode #3 " in first_prompt(llm)
+
+
+def test_tool_results_convert_to_gemini_messages():
+    pytest.importorskip("google.genai")
+    from podcast_skill.llm import gemini_contents
+
+    part = gemini_contents([ToolResults([(ToolCall("read_around", {}, "c1"), "text")])])[0].parts[0]
+    assert part.function_response.id == "c1" and part.function_response.response == {"result": "text"}
 
 
 # ---------------------------------------------------------------- keyword search

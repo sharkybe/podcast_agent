@@ -198,9 +198,11 @@ CONVERSATION_RULES = """\
 This is a later message in the same chat, so answer it as one:
 - Resolve "it", "that", "that episode" and the like from the conversation. If the message changes the
   subject, answer the new subject and leave the old one.
-- Do not greet again or repeat what you already said; build on it. A short or narrow message gets a
-  short answer (the length and structure rules are for a new topic), and a thank-you gets a sentence.
-- You may refer to your earlier answers, but anything new must come from the passages below.
+- Do not greet again or repeat what you already said; build on it. Start with the answer itself: no
+  opening sentence of sympathy ("אני מבינה...") and no closing wish ("אני מקווה ש..."). A short or
+  narrow message gets a short answer, and a thank-you gets a sentence.
+- You may refer to your earlier answers, but anything new must come from the passages below. Say that
+  something is from an episode only when it is in a passage of that same episode.
 """
 
 
