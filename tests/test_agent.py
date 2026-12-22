@@ -179,7 +179,7 @@ def test_outline_tool_only_with_outlines(agent_show, show):  # noqa: F811
     assert "episode_outline" in llm.calls[0]["tools"]
     assert "episode_outline" in llm.calls[0]["system"]
     results = [m for m in llm.calls[1]["history"] if isinstance(m, ToolResults)][0].results
-    assert "Summary: About food." in results[0][1] and "- 0:30 Dinner: Dinner time." in results[0][1]
+    assert "Summary: About food." in results[0][1] and "- [P3] 0:30 Dinner: Dinner time." in results[0][1]
     assert "No outline for episode #2" in results[1][1]
 
 
@@ -419,3 +419,21 @@ def test_named_episode_passages_come_first(agent_show):
     assert prompt.startswith('The question is about Episode #2 "Episode 2"')
     assert "[P1] Episode #2" in prompt and "(the start of the episode)" in prompt
     assert result.references[0].episode_id == 2
+
+
+def test_outline_sections_can_be_cited(agent_show, show):  # noqa: F811
+    outlines_path(show).write_text(json.dumps({"episodes": {"1": {
+        "summary": "About food.", "sections": [{"start": "0:30", "title": "Dinner", "gist": "Dinner time."}]}}}),
+        encoding="utf-8")
+    def reply(history):   # cite the outline section by the id the prompt gave it
+        pid = history[0].split("] 0:30 Dinner")[0].rsplit("[", 1)[-1]
+        return answer(f"Dinner [{pid}] and [P7:10] [P29:00, P47:00].")
+
+    result = make(agent_show, ScriptedLLM(reply)).ask("what was episode 1 about?")
+    assert result.answer == "Dinner [1] and."
+    assert result.references[0].episode_id == 1 and result.references[0].t_start == 30
+
+
+def test_leftover_tags_are_removed():
+    text, order = renumber_passage_markers("A [P1] b [P7:10] c [P2, P99] d [12:30].", ["P1", "P2"])
+    assert text == "A [1] b c [2] d."
