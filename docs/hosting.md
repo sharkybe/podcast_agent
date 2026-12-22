@@ -20,8 +20,9 @@ and dark theme and no build step or outside scripts. It looks like a chat with t
 - a running conversation: each message is answered with the ones before it in mind ("and for a
   teenager?", "tell me more about that episode"). "New conversation" in the header starts over, and
   so does reloading the page;
-- each answer is a host message with `[n]` markers linking to its sources (episode, title, date,
-  time and a Spotify link; no transcript text) and a copy button that copies the answer and its
+- each answer is a host message whose markers are episode numbers, `[34]`, or `[34A]` and `[34B]` for two
+  moments of one episode. They link to its sources (title, date, time and a Spotify link that opens at
+  that time; no transcript text) and a copy button that copies the answer and its
   sources as plain text;
 - a notice instead of an answer when Gemini is busy or the daily budget is used up, with the most
   relevant episodes;
@@ -47,7 +48,8 @@ has a new id. The server keeps each question and answer for `keep_days` (3) and 
 (`ask.history_turns`). Every question is still a new search, run both on its own words and together
 with the two questions before it.
 
-References hold episode number, title, date, time and Spotify link. Transcript text is never returned.
+References hold a label (the marker in the answer), episode number, title, date, time and a Spotify link
+to that time (`?t=<seconds>`). Transcript text is never returned.
 
 Errors are JSON `{"error": code, "message": ...}`: `400 empty_question` / `question_too_long`,
 `429 daily_limit`,

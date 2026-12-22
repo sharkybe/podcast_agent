@@ -19,8 +19,8 @@ Later in a conversation the earlier questions and answers go at the top of the p
 search runs twice: with the question alone and with the questions before it (`first_search`).
 
 Every passage the model sees has an id (P1, P2, ...) that stays the same across turns. The answer
-cites them as [P3]; the markers are renumbered [1], [2], ... and become references (episode,
-date, time). As in the pipeline, transcript text never leaves the server.
+cites them as [P3]; the markers become episode numbers ([34], or [34A] and [34B] for two
+moments of one episode) and references (episode, date, time). As in the pipeline, transcript text never leaves the server.
 """
 from __future__ import annotations
 
@@ -31,8 +31,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Optional, Sequence
 
 from podcast_skill.ask import (
-    ANSWER_RULES, AskResult, Reference, Turn, _fallback_references, build_answer_system, conversation_text,
-    in_context, merge_hits,
+    ANSWER_RULES, AskResult, Turn, _fallback_references, _reference, build_answer_system,
+    conversation_text, in_context, label_references, merge_hits,
 )
 from podcast_skill.chunking import format_time
 from podcast_skill.index import ChunkHit, stitch
@@ -522,18 +522,8 @@ def run_agent(asker: "Asker", question: str, history: Sequence[Turn], max_llm_ca
         return result
 
     text, order = renumber_passage_markers(answer, list(run.passages))
-    result.answer = text
+    result.answer, result.references = label_references(
+        text, [_reference(run.passages[pid], asker.episodes) for pid in order])
     result.tools_used = run.tools_used
     result.queries = run.queries
-    for number, pid in enumerate(order, start=1):
-        passage = run.passages[pid]
-        episode = asker.episodes.get(passage.episode_id)
-        result.references.append(Reference(
-            number=number,
-            episode_id=passage.episode_id,
-            title=episode.title if episode else f"episode {passage.episode_id}",
-            pub_date=episode.pub_date if episode else "",
-            t_start=passage.t_start,
-            spotify_url=episode.spotify_url if episode else "",
-        ))
     return result

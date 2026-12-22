@@ -48,7 +48,10 @@ header.top .wrap { display:flex; align-items:center; gap:12px; padding-top:12px;
 .cite { color:var(--accent); text-decoration:none; font-size:.85em; white-space:nowrap; }
 .refs-title { color:var(--muted); font-size:.85rem; font-weight:600; margin:12px 0 4px; padding-top:10px;
               border-top:1px solid var(--line); }
-ol.refs, ul.refs { margin:0; padding-inline-start:1.4em; font-size:.93rem; }
+ul.refs { margin:0; padding-inline-start:1.4em; font-size:.93rem; }
+ul.refs.labelled { list-style:none; padding:0; }
+.refs.labelled li { display:flex; gap:8px; }
+.refs .label { flex:none; min-width:3em; color:var(--muted); font-variant-numeric:tabular-nums; text-align:end; }
 .refs li { margin:.3em 0; }
 .refs li:target { background:var(--warn-bg); border-radius:4px; }
 .refs a { color:var(--accent); }
@@ -211,10 +214,10 @@ dialog textarea { width:100%; min-height:120px; max-height:none; resize:vertical
     $("ask-btn").disabled = n <= 0;
   }
 
-  // Inline markup from the answer: **bold** and [1] / [1, 2] citation markers. Text is never parsed as HTML.
+  // Inline markup from the answer: **bold** and citation markers, [34] or [34A, 10]. Text is never parsed as HTML.
   function inline(text, refIds) {
     const frag = document.createDocumentFragment();
-    const re = /\*\*(.+?)\*\*|\[(\d+(?:\s*,\s*\d+)*)\]/g;
+    const re = /\*\*(.+?)\*\*|\[(\d+[A-Z]?(?:\s*,\s*\d+[A-Z]?)*)\]/g;
     let last = 0, m;
     while ((m = re.exec(text))) {
       frag.append(text.slice(last, m.index));
@@ -255,16 +258,17 @@ dialog textarea { width:100%; min-height:120px; max-height:none; resize:vertical
   }
 
   function refLine(ref) {
-    return `#${ref.episode_id} ${ref.title} · ${ref.pub_date} · בזמן ${ref.time}`;
+    return `${ref.label ? "" : `#${ref.episode_id} `}${ref.title} · ${ref.pub_date} · בזמן ${ref.time}`;
   }
 
   function renderRefs(data, refIds) {
-    const list = el(data.fallback ? "ul" : "ol", { class: "refs" });
+    const list = el("ul", { class: data.fallback ? "refs" : "refs labelled" });
     for (const ref of data.references) {
-      const title = `#${ref.episode_id} ${ref.title}`;
+      const title = data.fallback ? `#${ref.episode_id} ${ref.title}` : ref.title;
       const name = ref.spotify_url ? el("a", { href: ref.spotify_url, target: "_blank", rel: "noopener" }, title) : title;
-      const li = el("li", {}, name, el("span", { class: "when" }, ` · ${ref.pub_date} · בזמן ${ref.time}`));
-      if (!data.fallback) li.id = refIds[ref.number];
+      const label = data.fallback ? null : el("span", { class: "label", dir: "ltr" }, `[${ref.label}]`);
+      const li = el("li", {}, label, el("span", {}, name, el("span", { class: "when" }, ` · ${ref.pub_date} · בזמן ${ref.time}`)));
+      if (!data.fallback) li.id = refIds[ref.label];
       list.append(li);
     }
     return list;
@@ -277,8 +281,8 @@ dialog textarea { width:100%; min-height:120px; max-height:none; resize:vertical
     else parts.push((data.answer || "").replace(/\*\*(.+?)\*\*/g, "$1").trim());
     const refs = data.references || [];
     if (refs.length) {
-      parts.push((data.fallback ? "" : "מקורות:\n") + refs.map((r, i) =>
-        `${data.fallback ? "- " : `${r.number ?? i + 1}. `}${refLine(r)}${r.spotify_url ? "\n   " + r.spotify_url : ""}`).join("\n"));
+      parts.push((data.fallback ? "" : "מקורות:\n") + refs.map((r) =>
+        `${data.fallback ? "- " : `[${r.label}] `}${refLine(r)}${r.spotify_url ? "\n   " + r.spotify_url : ""}`).join("\n"));
     }
     return parts.join("\n\n");
   }
@@ -313,7 +317,7 @@ dialog textarea { width:100%; min-height:120px; max-height:none; resize:vertical
 
   function fillAnswer(bubble, data) {
     const refIds = {};
-    for (const ref of data.references || []) refIds[ref.number] = `ref-${++refCounter}`;
+    for (const ref of data.references || []) refIds[ref.label] = `ref-${++refCounter}`;
     bubble.replaceChildren();
     if (data.fallback) {
       bubble.append(el("div", { class: "notice warn" }, FALLBACK[data.fallback_reason] || FALLBACK.llm_unavailable));

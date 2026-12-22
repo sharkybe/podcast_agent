@@ -26,7 +26,7 @@ import re
 import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Optional, Sequence
 
 import numpy as np
 
@@ -38,6 +38,9 @@ from podcast_skill.index import ChunkHit, VectorIndex
 from podcast_skill.keyword import KeywordIndex
 from podcast_skill.llm import LLM, LLMError, build_llm, parse_json
 from podcast_skill.paths import ShowPaths
+
+if TYPE_CHECKING:
+    from podcast_skill.agent import Passage
 
 EXPAND_SYSTEM = """\
 You write search queries for a semantic search over automatic transcripts of a Hebrew podcast.
@@ -140,16 +143,18 @@ def build_answer_system(settings: dict[str, Any], base: str = ANSWER_SYSTEM) -> 
     return "\n\n".join(parts)
 
 _MARKER = re.compile(r"\[(\d+(?:\s*,\s*\d+)*)\]")
+_LABELS = re.compile(r"\[\d+[A-Z]?(?:\s*,\s*\d+[A-Z]?)*\]")   # the same in a finished answer: [34] or [34A, 10]
 
 
 @dataclass
 class Reference:
-    number: int            # the marker number used in the answer text ([1], [2], ...)
+    label: str             # its marker in the answer: the episode number, "34", or "34A", "34B" for
+                           # several moments of one episode ("" in a fallback list)
     episode_id: int
     title: str
     pub_date: str
     t_start: int
-    spotify_url: str = ""
+    spotify_url: str = ""  # opens at t_start
 
     @property
     def time(self) -> str:
@@ -189,7 +194,7 @@ class Turn:
         Without a written answer the question is still kept, so the topic is."""
         if not result.answer:
             return cls(result.standalone_question, "(no answer was given)")
-        answer = re.sub(r"[ \t]*" + _MARKER.pattern, "", result.answer)
+        answer = re.sub(r"[ \t]*" + _LABELS.pattern, "", result.answer)
         sources = "; ".join(f"episode #{r.episode_id} \"{r.title}\" at {r.time}" for r in result.references)
         return cls(result.standalone_question, answer + (f"\n(Sources: {sources})" if sources else ""))
 
@@ -276,15 +281,22 @@ def build_context(index: VectorIndex, hits: Sequence[ChunkHit], episodes: dict[i
     return "\n\n".join(parts), used
 
 
-def _reference(number: int, hit: ChunkHit, episodes: dict[int, csvstore.Episode]) -> Reference:
+def spotify_link(url: str, seconds: int) -> str:
+    """An episode link that starts playing at a moment."""
+    if not url or seconds <= 0:
+        return url
+    return f"{url}{'&' if '?' in url else '?'}t={int(seconds)}"
+
+
+def _reference(hit: "ChunkHit | Passage", episodes: dict[int, csvstore.Episode]) -> Reference:
     episode = episodes.get(hit.episode_id)
     return Reference(
-        number=number,
+        label="",
         episode_id=hit.episode_id,
         title=episode.title if episode else f"episode {hit.episode_id}",
         pub_date=episode.pub_date if episode else "",
         t_start=hit.t_start,
-        spotify_url=episode.spotify_url if episode else "",
+        spotify_url=spotify_link(episode.spotify_url, hit.t_start) if episode else "",
     )
 
 
@@ -318,6 +330,25 @@ def renumber_citations(answer: str, cited: Sequence[Any], n_passages: int) -> tu
     return text.strip(), order
 
 
+def label_references(answer: str, references: Sequence[Reference]) -> tuple[str, list[Reference]]:
+    """Markers [1], [2], ... (positions in `references`) -> episode numbers: [34], or [34A] and [34B]
+    when an episode is cited at more than one moment. The same moment twice is one reference, and
+    the moments of an episode are listed together."""
+    moments: dict[int, dict[int, Reference]] = {}   # episode -> start -> reference, in order of first use
+    for ref in references:
+        moments.setdefault(ref.episode_id, {}).setdefault(ref.t_start, ref)
+    for episode_id, by_start in moments.items():
+        for i, ref in enumerate(by_start.values()):
+            ref.label = f"{episode_id}{chr(ord('A') + i)}" if len(by_start) > 1 else str(episode_id)
+
+    def replace(match: re.Match) -> str:
+        cited = [references[int(n) - 1] for n in match.group(1).split(",")]
+        labels = [moments[r.episode_id][r.t_start].label for r in cited]
+        return f"[{', '.join(dict.fromkeys(labels))}]"
+
+    return _MARKER.sub(replace, answer), [r for by_start in moments.values() for r in by_start.values()]
+
+
 def _fallback_references(hits: Sequence[ChunkHit], episodes: dict[int, csvstore.Episode], limit: int) -> list[Reference]:
     """Best hit of each of the top episodes, for when there is no written answer."""
     refs: list[Reference] = []
@@ -326,7 +357,7 @@ def _fallback_references(hits: Sequence[ChunkHit], episodes: dict[int, csvstore.
         if hit.episode_id in seen:
             continue
         seen.add(hit.episode_id)
-        refs.append(_reference(len(refs) + 1, hit, episodes))
+        refs.append(_reference(hit, episodes))
         if len(refs) >= limit:
             break
     return refs
@@ -425,8 +456,8 @@ class Asker:
 
         # 5. references
         answer, order = renumber_citations(str(data["answer"]), data.get("cited") or [], len(used))
-        result.answer = answer
-        result.references = [_reference(n, used[p - 1], self.episodes) for n, p in enumerate(order, start=1)]
+        result.answer, result.references = label_references(
+            answer, [_reference(used[p - 1], self.episodes) for p in order])
         return result
 
     def _fallback(self, result: AskResult, hits: Sequence[ChunkHit], error: str) -> AskResult:
@@ -451,9 +482,9 @@ def format_result(result: AskResult) -> str:
         if result.references:
             lines.append("\nReferences:")
     for ref in result.references:
-        marker = "-" if result.fallback else f"[{ref.number}]"
+        marker = "-" if result.fallback else f"[{ref.label}]"
         link = f"  {ref.spotify_url}" if ref.spotify_url else ""
-        lines.append(f"{marker} #{ref.episode_id} {ref.title} ({ref.pub_date}) [{ref.time}]{link}")
+        lines.append(f"{marker} {f'#{ref.episode_id} ' if result.fallback else ''}{ref.title} ({ref.pub_date}) [{ref.time}]{link}")
     lines.append(f"\n{result.coverage}. Answers are written automatically from automatic transcripts.")
     return "\n".join(lines)
 
@@ -471,8 +502,8 @@ def render_page(results: Sequence[AskResult], show_title: str, model: str) -> st
             body = render_answer(result.answer or "")
         refs = []
         for ref in result.references:
-            marker = "" if result.fallback else f"[{ref.number}] "
-            title = html.escape(f"#{ref.episode_id} {ref.title}")
+            marker = "" if result.fallback else f"<bdi>[{ref.label}]</bdi> "
+            title = html.escape(f"#{ref.episode_id} {ref.title}" if result.fallback else ref.title)
             if ref.spotify_url:
                 title = f'<a href="{html.escape(ref.spotify_url)}">{title}</a>'
             refs.append(f"<li>{marker}{title} · {html.escape(ref.pub_date)} · {ref.time}</li>")

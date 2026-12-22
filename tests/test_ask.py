@@ -2,7 +2,9 @@ import json
 
 import pytest
 
-from podcast_skill.ask import Asker, Turn, format_result, merge_hits, renumber_citations, render_page
+from podcast_skill.ask import (
+    Asker, Reference, Turn, format_result, label_references, merge_hits, renumber_citations, render_page, spotify_link,
+)
 from podcast_skill.index import ChunkHit, index_show
 from podcast_skill.llm import LLMError, parse_json
 
@@ -101,6 +103,27 @@ def test_renumber_citations_drops_unknown_and_renumbers_in_order():
     assert order == [3, 1, 5]   # 5 was cited without a marker: listed last
 
 
+def test_references_are_labelled_by_episode_number():
+    refs = [Reference("", e, f"E{e}", "", t) for e, t in [(34, 100), (10, 5), (34, 200), (34, 100)]]
+    text, listed = label_references("A [1]. B [2, 3]. C [4, 1]. D [3].", refs)
+    assert text == "A [34A]. B [10, 34B]. C [34A]. D [34B]."
+    assert [(r.label, r.t_start) for r in listed] == [("34A", 100), ("34B", 200), ("10", 5)]
+
+
+def test_markers_with_letters_are_dropped_from_the_conversation():
+    from podcast_skill.ask import AskResult
+
+    result = AskResult("q", "q", [], "A [34A, 10]. B [34B].", [Reference("34A", 34, "E", "", 100)])
+    assert Turn.after(result).answer.startswith("A. B.\n(Sources: episode #34")
+
+
+def test_spotify_link_opens_at_the_moment():
+    assert spotify_link("https://open.spotify.com/episode/x", 134) == "https://open.spotify.com/episode/x?t=134"
+    assert spotify_link("https://open.spotify.com/episode/x?si=1", 134).endswith("?si=1&t=134")
+    assert spotify_link("https://open.spotify.com/episode/x", 0) == "https://open.spotify.com/episode/x"
+    assert spotify_link("", 134) == ""
+
+
 def test_merge_hits_keeps_best_score_per_chunk():
     a = ChunkHit(1, 1, 0, 0, 10, "x", 0.5)
     b = ChunkHit(1, 1, 0, 0, 10, "x", 0.8)
@@ -122,7 +145,7 @@ def test_render_page_escapes_and_shows_references(config, indexed):
     page = render_page([result], "Demo", "fake-llm")
     assert "<script>" not in page and "&lt;script&gt;" in page
     assert "&lt;b&gt;food&lt;/b&gt;" in page
-    assert "#1 Episode 1" in page
+    assert "[1]</bdi> Episode 1" in page
     assert "food food food" not in page
 
 

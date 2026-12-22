@@ -97,7 +97,7 @@ def test_search_tool_adds_new_passages_and_last_turn_has_no_tools(agent_show):
     assert found.startswith("[P2] Episode #3")
     assert llm.calls[1]["allow_tools"] is False   # the last turn must answer
     assert [r.episode_id for r in result.references] == [1, 3]
-    assert result.answer == "Food [1] and school [2]."
+    assert result.answer == "Food [1] and school [3]."
 
 
 def test_search_skips_passages_already_shown_and_is_capped(agent_show):
