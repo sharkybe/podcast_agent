@@ -65,7 +65,7 @@ DEFAULTS: dict[str, Any] = {
     "trust_proxy": True,              # take the client IP from X-Forwarded-For (Render sets it)
     "cookie_name": "pa_uid",
     "keep_days": 3,                   # counters and follow-up history are dropped after this
-    "skill_url": "https://github.com/sharkybe/podcast_agent#readme",   # for Claude Pro users
+    "repo_url": "https://github.com/sharkybe/podcast_agent",   # GitHub link at the bottom of the page
     "host_name": None,                # who greets on the page; null = the feed's author (show.json)
     "feedback_per_day": 5,            # anonymous feedback messages per IP address (kept in the database)
     "max_feedback_chars": 2000,
@@ -220,7 +220,7 @@ def render_home(show_title: str, settings: dict[str, Any], coverage: str, host_n
         "MAX_CHARS": str(int(settings["max_question_chars"])),
         "PER_DAY": str(int(settings["questions_per_day"])),
         "COVERAGE": html.escape(coverage),
-        "SKILL_URL": html.escape(str(settings["skill_url"]), quote=True),
+        "REPO_URL": html.escape(str(settings["repo_url"]), quote=True),
     }
     page = PAGE_TEMPLATE.read_text(encoding="utf-8")
     for key, value in values.items():
