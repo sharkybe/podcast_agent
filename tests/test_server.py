@@ -133,6 +133,26 @@ def test_global_budget_gives_episode_list_without_calling_the_llm(setup):
     assert data["questions_left"] == 2               # and it didn't count
 
 
+def test_gemini_call_budget_is_counted_per_call(setup):
+    make, llm, store, clock = setup
+    client = make(gemini_calls_per_day=3)
+    assert ask(client, "first").json()["fallback"] is False      # expand + answer: 2 calls
+    assert [step for step, _ in llm.prompts] == ["expand", "answer"]
+    assert ask(client, "second").json()["fallback"] is False     # 1 call left: answer only
+    assert [step for step, _ in llm.prompts][2:] == ["answer"]
+    data = ask(client, "third").json()
+    assert data["fallback"] is True and data["fallback_reason"] == "daily_budget"
+    assert len(llm.prompts) == 3
+    clock.now = clock.now.replace(day=27, hour=10)               # past midnight Pacific
+    assert ask(client, "fourth").json()["fallback"] is False
+
+
+def test_internal_fields_stay_off_the_api(setup):
+    make, *_ = setup
+    data = ask(make()).json()
+    assert "llm_calls" not in data and "tools_used" not in data and "error" not in data
+
+
 def test_repeated_question_is_a_new_search(setup):
     make, llm, *_ = setup
     client = make()
